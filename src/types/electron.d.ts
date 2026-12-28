@@ -19,8 +19,13 @@ export interface PluginManifest {
 }
 
 export interface ElectronAPI {
+  /** process.platform of the main process */
+  platform: string
+  /** Resolve the on-disk path of a dropped/picked File (Electron 32+ removed File.path) */
+  getPathForFile: (file: File) => string
   readFile: (filePath: string) => Promise<{ path: string; content: string }>
   writeFile: (filePath: string, content: string) => Promise<boolean>
+  createFile: (filePath: string, content?: string) => Promise<{ ok: boolean; reason?: string }>
   saveDialog: (defaultPath?: string) => Promise<string | null>
   rename: (oldPath: string, newPath: string) => Promise<boolean>
   deleteFile: (filePath: string) => Promise<boolean>
@@ -29,7 +34,11 @@ export interface ElectronAPI {
   openFolderDialog: () => Promise<{ path: string } | null>
   listDir: (dirPath: string) => Promise<FileEntry[]>
   ensureDir: (dirPath: string) => Promise<void>
-  showConfirmDialog: (message: string, title: string) => Promise<boolean>
+  showConfirmDialog: (
+    message: string,
+    title: string,
+    trustFolderPath?: string,
+  ) => Promise<boolean>
   confirmUnsaved: (message: string, title: string) => Promise<'save' | 'discard' | 'cancel'>
   copyImage: (sourcePath: string, workspaceRoot: string) => Promise<{
     success: boolean
@@ -66,6 +75,8 @@ export interface ElectronAPI {
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
   isWindowMaximized: () => Promise<boolean>
+  /** Subscribe to main-process maximize/unmaximize events. Returns an unsubscribe function. */
+  onWindowMaximizedChange: (cb: (maximized: boolean) => void) => () => void
 }
 
 declare global {

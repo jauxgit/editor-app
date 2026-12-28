@@ -33,7 +33,7 @@ interface WorkspaceState {
   closeTab: (path: string) => void
   setActiveTab: (path: string) => void
   updateContent: (path: string, content: string) => void
-  markClean: (path: string) => void
+  markClean: (path: string, writtenContent?: string) => void
   updateTabPath: (
     oldPath: string,
     newPath: string,
@@ -192,13 +192,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  markClean: (path) => {
-    set({
-      openTabs: get().openTabs.map(t =>
-        t.path === path && !t.isUntitled ? { ...t, isDirty: false, savedContent: t.content } : t
-      ),
+  markClean: (path, writtenContent) => {
+    const nextTabs = get().openTabs.map(t => {
+      if (t.path !== path || t.isUntitled) return t
+      if (writtenContent === undefined) {
+        return { ...t, isDirty: false, savedContent: t.content }
+      }
+      return { ...t, isDirty: t.content !== writtenContent, savedContent: writtenContent }
     })
-    useEditorStore.getState().setSaveStatus('saved', Date.now())
+    set({ openTabs: nextTabs })
+    const anyDirty = nextTabs.some(t => t.isDirty)
+    useEditorStore
+      .getState()
+      .setSaveStatus(anyDirty ? 'unsaved' : 'saved', anyDirty ? undefined : Date.now())
   },
 
   openUntitled: (path) => {
@@ -226,14 +232,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       openTabs: state.openTabs.map(t => {
         if (t.path !== oldPath) return t
         if (contentWritten) {
+          const written = opts?.content ?? t.content
           return {
             ...t,
             path: newPath,
             name,
-            content,
             isUntitled: false,
-            isDirty: false,
-            savedContent: content,
+            isDirty: t.content !== written,
+            savedContent: written,
           }
         }
         // Path-only change: keep dirty state relative to last real save.
@@ -250,7 +256,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })
     useEditorStore.getState().addRecentFile(newPath)
     if (contentWritten) {
-      useEditorStore.getState().setSaveStatus('saved', Date.now())
+      const anyDirty = get().openTabs.some(t => t.isDirty)
+      useEditorStore
+        .getState()
+        .setSaveStatus(anyDirty ? 'unsaved' : 'saved', anyDirty ? undefined : Date.now())
     } else {
       const stillDirty = content !== tab.savedContent
       useEditorStore.getState().setSaveStatus(stillDirty ? 'unsaved' : 'saved', stillDirty ? undefined : Date.now())

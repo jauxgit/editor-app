@@ -46,6 +46,21 @@ export function joinPath(dir: string, name: string): string {
 }
 
 /**
+ * Default file systems on win32/darwin are case-insensitive; Linux is case-sensitive.
+ * Unknown platforms are treated conservatively as case-insensitive to avoid overwrites.
+ */
+export function isCaseInsensitivePlatform(platform: string | undefined): boolean {
+  return platform !== 'linux'
+}
+
+/** Compare two file names using the platform's file system case semantics. */
+export function namesCollide(a: string, b: string, platform: string | undefined): boolean {
+  return isCaseInsensitivePlatform(platform)
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b
+}
+
+/**
  * Write a brand-new empty file under dir with the given name.
  * Returns the full path, or null on failure / name conflict.
  * Callers must provide the final filename (no auto "untitled.md").
@@ -54,10 +69,11 @@ export async function writeNamedFile(dir: string, fileName: string): Promise<str
   if (!window.electronAPI) return null
   try {
     const entries = await window.electronAPI.listDir(dir)
-    if (entries.some(e => e.name === fileName)) return null
+    const platform = window.electronAPI.platform
+    if (entries.some(e => namesCollide(e.name, fileName, platform))) return null
     const filePath = joinPath(dir, fileName)
-    await window.electronAPI.writeFile(filePath, '')
-    return filePath
+    const result = await window.electronAPI.createFile(filePath, '')
+    return result?.ok ? filePath : null
   } catch {
     return null
   }

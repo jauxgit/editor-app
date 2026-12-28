@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
 
 interface Props {
   view: EditorView
-  /** 工具栏在编辑器容器中的 top/left 位置 */
+  /** 选区起点相对于视口的 top/bottom/left 坐标 */
   top: number
+  bottom?: number
   left: number
   onClose: () => void
 }
@@ -73,12 +74,12 @@ function insertHeading(view: EditorView) {
   view.focus()
 }
 
-/** 插入链接 */
-function insertLink(view: EditorView) {
+/** 插入链接（Electron 禁用 window.prompt，由工具栏内联输入提供 URL） */
+function applyLinkMarkdown(view: EditorView, rawUrl: string) {
+  const url = rawUrl.trim()
+  if (!url) return
   const { from, to } = view.state.selection.main
   const text = view.state.sliceDoc(from, to)
-  const url = window.prompt('Enter URL:', 'https://')
-  if (!url) return
   const markdown = text ? `[${text}](${url})` : `[${url}](${url})`
   view.dispatch({
     changes: { from, to, insert: markdown },
@@ -91,7 +92,7 @@ const buttons: FormatButton[] = [
   { label: 'B', title: 'Bold (Ctrl+B)', action: (v) => wrapSelection(v, '**', '**') },
   { label: 'I', title: 'Italic (Ctrl+I)', action: (v) => wrapSelection(v, '*', '*') },
   { label: '`', title: 'Inline Code', action: (v) => wrapSelection(v, '`', '`') },
-  { label: '🔗', title: 'Link', action: insertLink },
+  { label: '🔗', title: 'Link', action: () => {} },
   { label: '#', title: 'Heading (cycle)', action: insertHeading },
   { label: '•', title: 'Unordered List', action: (v) => prefixLines(v, '- ') },
   { label: '1.', title: 'Ordered List', action: (v) => prefixLines(v, '1. ') },
@@ -107,13 +108,44 @@ const buttons: FormatButton[] = [
   }},
 ]
 
-export function FormatToolbar({ view, top, left, onClose }: Props) {
+export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null)
+  const linkInputRef = useRef<HTMLInputElement>(null)
   const [visible, setVisible] = useState(false)
+  const [linkMode, setLinkMode] = useState(false)
+  const [linkUrl, setLinkUrl] = useState('https://')
+  const [pos, setPos] = useState(() => ({
+    left: Math.max(8, Math.min(left, window.innerWidth - 320)),
+    top: top < 56 ? (bottom ?? top + 20) + 6 : Math.max(8, top - 44),
+    placedBelow: top < 56,
+  }))
 
   useEffect(() => {
     requestAnimationFrame(() => setVisible(true))
   }, [])
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const margin = 8
+    const toolbarWidth = el.offsetWidth || 312
+    const toolbarHeight = el.offsetHeight || 38
+
+    const clampedLeft = Math.max(margin, Math.min(left, window.innerWidth - toolbarWidth - margin))
+    const needFlipBelow = top < Math.max(56, toolbarHeight + 12)
+    const rawTop = needFlipBelow ? (bottom ?? top + 20) + 6 : top - toolbarHeight - 6
+    const clampedTop = Math.max(margin, Math.min(rawTop, window.innerHeight - toolbarHeight - margin))
+
+    setPos({ left: clampedLeft, top: clampedTop, placedBelow: needFlipBelow })
+  }, [top, bottom, left, linkMode])
+
+  useEffect(() => {
+    if (!linkMode) return
+    requestAnimationFrame(() => {
+      linkInputRef.current?.focus()
+      linkInputRef.current?.select()
+    })
+  }, [linkMode])
 
   // 点击外部关闭
   useEffect(() => {
@@ -129,49 +161,128 @@ export function FormatToolbar({ view, top, left, onClose }: Props) {
   // ESC 关闭
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        if (linkMode) {
+          setLinkMode(false)
+          view.focus()
+        } else {
+          onClose()
+        }
+      }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [onClose])
+  }, [onClose, linkMode, view])
 
-  // 防止超出屏幕右侧
-  const adjustedLeft = Math.min(left, window.innerWidth - 400)
+  const confirmLink = useCallback(() => {
+    if (linkUrl.trim()) {
+      applyLinkMarkdown(view, linkUrl)
+    } else {
+      view.focus()
+    }
+    onClose()
+  }, [linkUrl, onClose, view])
+
+  const cancelLink = useCallback(() => {
+    setLinkMode(false)
+    view.focus()
+  }, [view])
 
   return (
     <div
       ref={ref}
       className="fixed z-[100] flex items-center gap-0.5 px-1.5 py-1 rounded-xl border transition-all duration-150"
       style={{
-        top: Math.max(top - 44, 4),
-        left: adjustedLeft,
+        top: pos.top,
+        left: pos.left,
         background: 'var(--bg-elevated)',
         borderColor: 'var(--border)',
         boxShadow: '0 12px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.1)',
         transform: visible ? 'scale(1) translateY(0)' : 'scale(0.95) translateY(-4px)',
         opacity: visible ? 1 : 0,
-        transformOrigin: 'bottom left',
+        transformOrigin: pos.placedBelow ? 'top left' : 'bottom left',
       }}
     >
-      {buttons.map((btn) => (
-        <button
-          key={btn.label}
-          title={btn.title}
-          onMouseDown={(e) => { e.preventDefault(); btn.action(view); onClose() }}
-          className="flex items-center justify-center w-7 h-7 rounded-md text-xs font-medium transition-colors duration-75"
-          style={{ color: 'var(--text-secondary)' }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.background = 'var(--accent)';
-            e.currentTarget.style.color = 'var(--accent-contrast)';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = 'transparent';
-            e.currentTarget.style.color = 'var(--text-secondary)';
-          }}
-        >
-          {btn.label}
-        </button>
-      ))}
+      {linkMode ? (
+        <div className="flex items-center gap-1 px-1 py-0.5">
+          <input
+            ref={linkInputRef}
+            type="url"
+            value={linkUrl}
+            onChange={(e) => setLinkUrl(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                confirmLink()
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                cancelLink()
+              }
+            }}
+            placeholder="https://"
+            aria-label="Link URL"
+            className="w-52 px-2 py-1 rounded-md text-xs outline-none border"
+            style={{
+              background: 'var(--bg-base)',
+              color: 'var(--text-primary)',
+              borderColor: 'var(--accent)',
+            }}
+          />
+          <button
+            type="button"
+            onClick={confirmLink}
+            title="Confirm"
+            aria-label="Confirm link"
+            className="flex items-center justify-center w-6 h-6 rounded-md text-xs font-medium transition-colors"
+            style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
+          >
+            ✓
+          </button>
+          <button
+            type="button"
+            onClick={cancelLink}
+            title="Cancel"
+            aria-label="Cancel link"
+            className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors"
+            style={{ color: 'var(--text-secondary)' }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+          >
+            ✕
+          </button>
+        </div>
+      ) : (
+        buttons.map((btn) => (
+          <button
+            key={btn.label}
+            type="button"
+            title={btn.title}
+            onMouseDown={(e) => {
+              e.preventDefault()
+              if (btn.label === '🔗') {
+                setLinkUrl('https://')
+                setLinkMode(true)
+              } else {
+                btn.action(view)
+                onClose()
+              }
+            }}
+            className="flex items-center justify-center w-7 h-7 rounded-md text-xs font-medium transition-colors duration-75"
+            style={{ color: 'var(--text-secondary)' }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = 'var(--accent)';
+              e.currentTarget.style.color = 'var(--accent-contrast)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'var(--text-secondary)';
+            }}
+          >
+            {btn.label}
+          </button>
+        ))
+      )}
     </div>
   )
 }

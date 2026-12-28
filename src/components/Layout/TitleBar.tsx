@@ -41,31 +41,32 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
   const setViewMode = useEditorStore((s) => s.setViewMode);
   const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
   const cycleTheme = useEditorStore((s) => s.cycleTheme);
+  const isElectron = !!window.electronAPI;
+  const platform = window.electronAPI?.platform;
+  const isMac = platform === 'darwin';
+  const isWindows = platform === 'win32';
+
   // 窗口最大化状态监听
   useEffect(() => {
-    if (!window.electronAPI) return;
-    window.electronAPI.isWindowMaximized().then(setIsMaximized);
-    const handler = () => {
-      // resize 事件中轮询最大化状态
-      // 在 frameless 窗口中 Electron 不发送最大化事件到渲染进程
+    const api = window.electronAPI;
+    if (!api) return;
+    api.isWindowMaximized().then(setIsMaximized).catch(() => {});
+    const unsubscribe = api.onWindowMaximizedChange?.(setIsMaximized);
+    return () => {
+      unsubscribe?.();
     };
-    window.addEventListener('resize', handler);
-    return () => window.removeEventListener('resize', handler);
   }, []);
 
-  // 双击标题栏最大化/还原
-  const handleTitleBarDoubleClick = useCallback(() => {
-    if (window.electronAPI) {
-      window.electronAPI.maximizeWindow();
-      setIsMaximized((prev) => !prev);
-    }
+  const syncMaximizedState = useCallback(() => {
+    const api = window.electronAPI;
+    if (!api || typeof api.onWindowMaximizedChange === 'function') return;
+    api.isWindowMaximized().then(setIsMaximized).catch(() => {});
   }, []);
 
   // 窗口控制按钮
   const handleMinimize = () => window.electronAPI?.minimizeWindow();
   const handleMaximize = () => {
-    window.electronAPI?.maximizeWindow();
-    setIsMaximized((prev) => !prev);
+    void window.electronAPI?.maximizeWindow().then(syncMaximizedState);
   };
   const handleClose = () => window.electronAPI?.closeWindow();
 
@@ -281,8 +282,6 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
     setOpenMenu(null);
   };
 
-  const isElectron = !!window.electronAPI;
-
   return (
     <div
       ref={menuRef}
@@ -293,9 +292,9 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
         WebkitAppRegion: 'drag',
       }}
     >
-      {/* Brand mark —— 与主页一致的几何 mark */}
+      {/* Brand mark —— 与主页一致的几何 mark（macOS 为红绿灯预留左侧安全区） */}
       <div
-        className="flex items-center gap-2 pl-3 pr-1 shrink-0"
+        className={`flex items-center gap-2 pr-1 shrink-0 ${isMac ? 'pl-[76px]' : 'pl-3'}`}
         style={{ WebkitAppRegion: 'no-drag' }}
       >
         <span className="relative shrink-0" style={{ width: 18, height: 18 }}>
@@ -315,7 +314,7 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       </div>
 
       {/* Menu items */}
-      <div className="flex items-center h-full px-1 gap-0.5 flex-1 min-w-0">
+      <div className="flex items-center h-full px-1 gap-0.5 shrink-0">
         {menuGroups.map((menu) => {
           const isOpen = openMenu === menu.id;
           const visible = animOpen === menu.id;
@@ -396,12 +395,14 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
         })}
       </div>
 
-      {/* Window control buttons — Electron frameless (Windows) */}
-      {isElectron && (
+      {/* 空白拖拽区 —— 由系统原生响应拖拽与双击最大化/还原 */}
+      <div className="flex-1 h-full min-w-4" />
+
+      {/* Window control buttons — Electron frameless (Windows only) */}
+      {isElectron && isWindows && (
         <div
           className="flex items-center h-full shrink-0"
           style={{ WebkitAppRegion: 'no-drag' }}
-          onDoubleClick={handleTitleBarDoubleClick}
         >
           <button
             onClick={handleMinimize}

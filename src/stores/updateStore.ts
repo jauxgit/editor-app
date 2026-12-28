@@ -174,6 +174,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     try {
       const result = await api.installAndRestart(filePath)
       if (!result.success) {
+        // 主进程驱动的未保存确认被取消：保持 ready 状态，不报错误态
+        if (result.reason === 'canceled') return
         set({
           status: 'error',
           error: result.reason || 'install_failed',

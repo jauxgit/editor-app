@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export interface ContextMenuItem {
   id: string
@@ -18,10 +18,35 @@ interface Props {
 export function ContextMenu({ x, y, items, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
+  const [pos, setPos] = useState({ left: x, top: y })
 
   useEffect(() => {
     requestAnimationFrame(() => setVisible(true))
   }, [])
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const margin = 8
+    const menuWidth = el.offsetWidth
+    const menuHeight = el.offsetHeight
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+
+    let nextX = x
+    if (x + menuWidth > vw - margin) {
+      nextX = x - menuWidth
+    }
+    nextX = Math.max(margin, Math.min(nextX, vw - menuWidth - margin))
+
+    let nextY = y
+    if (y + menuHeight > vh - margin) {
+      nextY = y - menuHeight
+    }
+    nextY = Math.max(margin, Math.min(nextY, vh - menuHeight - margin))
+
+    setPos({ left: nextX, top: nextY })
+  }, [x, y, items.length])
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -41,17 +66,13 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     return () => window.removeEventListener('keydown', handler)
   }, [onClose])
 
-  // 防止菜单超出屏幕
-  const adjustedX = Math.min(x, window.innerWidth - 180)
-  const adjustedY = Math.min(y, window.innerHeight - items.length * 32 - 16)
-
   return (
     <div
       ref={ref}
-      className="fixed z-[100] w-44 py-1.5 rounded-lg border shadow-lg transition-all duration-150"
+      className="fixed z-[100] w-44 max-h-[calc(100vh-16px)] overflow-y-auto py-1.5 rounded-lg border shadow-lg transition-all duration-150"
       style={{
-        left: adjustedX,
-        top: adjustedY,
+        left: pos.left,
+        top: pos.top,
         background: 'var(--bg-elevated, #2f2a24)',
         borderColor: 'var(--border, #3d3730)',
         transform: visible ? 'scale(1) translateY(0)' : 'scale(0.96) translateY(-4px)',

@@ -47,7 +47,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
   const setFontSize = useEditorStore((s) => s.setFontSize);
   const registry = usePlugins();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; view: EditorView } | null>(null);
-  const [formatBar, setFormatBar] = useState<{ top: number; left: number; view: EditorView } | null>(null);
+  const [formatBar, setFormatBar] = useState<{ top: number; bottom: number; left: number; view: EditorView } | null>(null);
 
   // 在光标位置插入文本
   const onInsertAtCursor = useCallback((text: string) => {
@@ -152,10 +152,10 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
               const view = update.view;
               const coords = view.coordsAtPos(sel.from);
               if (coords) {
-                const domRect = view.dom.getBoundingClientRect();
                 setFormatBar({
-                  top: domRect.top + coords.top,
-                  left: domRect.left + coords.left,
+                  top: coords.top,
+                  bottom: coords.bottom,
+                  left: coords.left,
                   view,
                 });
               }
@@ -182,7 +182,13 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
     viewRef.current = view;
     setActiveEditorView(view);
 
+    const onEditorScroll = () => {
+      setFormatBar((prev) => (prev ? null : prev));
+    };
+    view.scrollDOM.addEventListener('scroll', onEditorScroll, { passive: true });
+
     return () => {
+      view.scrollDOM.removeEventListener('scroll', onEditorScroll);
       removeActiveEditorView(view);
       view.destroy();
       viewRef.current = null;
@@ -344,6 +350,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
         <FormatToolbar
           view={formatBar.view}
           top={formatBar.top}
+          bottom={formatBar.bottom}
           left={formatBar.left}
           onClose={() => setFormatBar(null)}
         />

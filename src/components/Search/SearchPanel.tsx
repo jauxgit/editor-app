@@ -5,10 +5,11 @@ import { useWorkspaceStore } from '../../stores/workspaceStore'
 import type { SearchResult } from '../../types/electron'
 
 interface Props {
+  isOpen?: boolean
   onClose?: () => void
 }
 
-export function SearchPanel({ onClose }: Props) {
+export function SearchPanel({ isOpen = true, onClose }: Props) {
   const t = useT()
   const root = useWorkspaceStore((s) => s.root)
   const openFile = useWorkspaceStore((s) => s.openFile)
@@ -18,11 +19,18 @@ export function SearchPanel({ onClose }: Props) {
   const [searched, setSearched] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const wasOpenRef = useRef(false)
 
-  // 自动聚焦输入框
+  // 仅在面板打开时聚焦输入框（避免隐藏态抢焦点）
   useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
+    if (isOpen && !wasOpenRef.current) {
+      requestAnimationFrame(() => {
+        inputRef.current?.focus()
+        inputRef.current?.select()
+      })
+    }
+    wasOpenRef.current = isOpen
+  }, [isOpen])
 
   const doSearch = useCallback(async (q: string) => {
     if (!q.trim() || !root || !window.electronAPI) {

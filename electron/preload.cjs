@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 let beforeCloseHandler = null
 
@@ -17,10 +17,37 @@ ipcRenderer.on('app:beforeClose', async () => {
   })
 })
 
+// 更新重启前由主进程强制发起的未保存确认（复用关闭前确认回调）
+ipcRenderer.on('app:beforeUpdateInstall', async (_e, requestId) => {
+  let allow = true
+  if (beforeCloseHandler) {
+    try {
+      allow = (await beforeCloseHandler()) !== false
+    } catch (err) {
+      console.error('[preload] beforeUpdateInstall handler failed', err)
+      allow = false
+    }
+  }
+  ipcRenderer.invoke('window:confirmUpdateInstall', requestId, allow).catch((err) => {
+    console.error('[preload] window:confirmUpdateInstall failed', err)
+  })
+})
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  // ===== 平台与文件路径 =====
+  platform: process.platform,
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || ''
+    } catch {
+      return ''
+    }
+  },
+
   // ===== 文件操作 =====
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   writeFile: (filePath, content) => ipcRenderer.invoke('file:write', filePath, content),
+  createFile: (filePath, content = '') => ipcRenderer.invoke('file:create', filePath, content),
   saveDialog: (defaultPath) => ipcRenderer.invoke('file:saveDialog', defaultPath),
   rename: (oldPath, newPath) => ipcRenderer.invoke('file:rename', oldPath, newPath),
   deleteFile: (filePath) => ipcRenderer.invoke('file:delete', filePath),
@@ -33,7 +60,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ensureDir: (dirPath) => ipcRenderer.invoke('dir:ensure', dirPath),
 
   // ===== 对话框 =====
-  showConfirmDialog: (message, title) => ipcRenderer.invoke('dialog:confirm', message, title),
+  showConfirmDialog: (message, title, trustFolderPath) =>
+    ipcRenderer.invoke('dialog:confirm', message, title, trustFolderPath),
   confirmUnsaved: (message, title) => ipcRenderer.invoke('dialog:confirmUnsaved', message, title),
 
   // ===== 图片操作 =====
@@ -83,4 +111,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   isWindowMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  onWindowMaximizedChange: (callback) => {
+    const listener = (_e, maximized) => callback(maximized)
+    ipcRenderer.on('window:maximized-changed', listener)
+    return () => ipcRenderer.removeListener('window:maximized-changed', listener)
+  },
 })

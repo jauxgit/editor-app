@@ -1,5 +1,5 @@
 import { translate } from './i18n'
-import { getActiveEditorView, joinPath, writeNamedFile } from './commands'
+import { getActiveEditorView, joinPath, namesCollide, writeNamedFile } from './commands'
 import { useEditorStore } from '../stores/editorStore'
 import { useToastStore } from '../stores/toastStore'
 import { nextUntitledId, type TabInfo, useWorkspaceStore } from '../stores/workspaceStore'
@@ -156,8 +156,9 @@ export async function renameEntry(oldPath: string, newName: string): Promise<str
 
   try {
     // Pre-check collision so we fail before rename.
+    const platform = window.electronAPI?.platform
     const siblings = await window.electronAPI.listDir(dir)
-    if (siblings.some((e) => e.name === trimmed && e.path !== oldPath)) {
+    if (siblings.some((e) => e.path !== oldPath && namesCollide(e.name, trimmed, platform))) {
       showError('toast.fileNameExists', undefined, { name: trimmed })
       return null
     }
@@ -211,7 +212,7 @@ export async function saveTab(tab: TabInfo): Promise<string | null> {
       }
       await window.electronAPI.writeFile(savePath, current.content)
       store.updateTabPath(current.path, savePath, { contentWritten: true, content: current.content })
-      store.markClean(savePath)
+      store.markClean(savePath, current.content)
       if (!store.root) {
         const dir = parentDir(savePath)
         if (dir) store.setRoot(dir)
@@ -222,7 +223,7 @@ export async function saveTab(tab: TabInfo): Promise<string | null> {
     }
 
     await window.electronAPI.writeFile(current.path, current.content)
-    store.markClean(current.path)
+    store.markClean(current.path, current.content)
     useToastStore.getState().showToast({ type: 'success', message: t('toast.saveSuccess'), detail: current.path })
     return current.path
   } catch (error) {

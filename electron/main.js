@@ -10,19 +10,37 @@ import {
   shell,
 } from 'electron';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import {
   copyFile,
   mkdir,
   readdir,
   readFile,
   rename,
-  rm,
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve as resolvePath,
+  sep,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Work around Chromium GPU process crashes on some Windows dev environments.
@@ -70,8 +88,10 @@ function processExternalArgs(argv, win) {
     try {
       const stat = statSync(arg);
       if (stat.isDirectory()) {
+        addTrustedRoot(arg);
         win.webContents.send('folder:opened', { path: arg });
       } else if (stat.isFile()) {
+        registerTrustedFile(arg);
         const content = readFileSync(arg, 'utf-8');
         win.webContents.send('file:opened', { path: arg, content });
       }
@@ -104,10 +124,246 @@ const pluginsDir = isDev
   ? join(dirname(dirname(fileURLToPath(import.meta.url))), 'plugins')
   : join(dirname(process.execPath), 'plugins');
 
+// 判断 child 是否位于 parent 目录内（或等于 parent）
+function isPathWithin(parent, child) {
+  const rel = relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 // 判断 child 是否真的位于 parent 目录内（避免 plugins-evil 这类同前缀目录绕过）
 function isPathInside(parent, child) {
   const rel = relative(parent, child);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+// ===== IPC 来源与信任边界 =====
+
+const DEV_RENDERER_ORIGIN = 'http://localhost:5173';
+
+function isTrustedSenderUrl(rawUrl, dev) {
+  if (typeof rawUrl !== 'string' || rawUrl === '') return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (dev) return parsed.origin === DEV_RENDERER_ORIGIN;
+  return parsed.protocol === 'markedit:' && parsed.host === '';
+}
+
+function assertTrustedSender(event) {
+  const url = event?.senderFrame?.url;
+  if (!isTrustedSenderUrl(url, isDev)) {
+    throw new Error('Untrusted IPC sender');
+  }
+}
+
+// 解析路径的真实目标：已存在路径用 realpath；不存在时对最近已存在祖先做 realpath 再拼回剩余段。
+// 原始路径含 `..` 段或悬空/循环符号链接时返回 null（调用方按拒绝处理），
+// 避免词法折叠 `link/../x` 与实际符号链接语义不一致导致越界。
+function resolveRealTargetPath(targetPath) {
+  if (typeof targetPath !== 'string' || targetPath.trim() === '') return null;
+  if (targetPath.split(/[/\\]/).some((segment) => segment === '..')) return null;
+  const resolved = resolvePath(targetPath);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    /* 目标可能不存在 */
+  }
+  try {
+    lstatSync(resolved);
+    // 目标是悬空/循环符号链接：拒绝，避免写入时跟随链接逃出边界
+    return null;
+  } catch {
+    /* 目标确实不存在 */
+  }
+  const tail = [];
+  let current = resolved;
+  while (true) {
+    const parent = dirname(current);
+    if (parent === current) return resolved;
+    tail.unshift(basename(current));
+    current = parent;
+    try {
+      const realAncestor = realpathSync(current);
+      return join(realAncestor, ...tail);
+    } catch {
+      try {
+        lstatSync(current);
+        // 祖先存在但无法解析真实路径（悬空/循环链接）
+        return null;
+      } catch {
+        /* 继续向上查找 */
+      }
+    }
+  }
+}
+
+// 受信任的根目录（随工作区打开/保存/拖入登记），持久化到 userData。
+let trustedRoots = null;
+let trustedRootsFile = null;
+
+function getTrustedRootsFile() {
+  if (!trustedRootsFile) {
+    trustedRootsFile = join(app.getPath('userData'), 'trusted-roots.json');
+  }
+  return trustedRootsFile;
+}
+
+function loadTrustedRoots() {
+  if (trustedRoots) return trustedRoots;
+  trustedRoots = new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(getTrustedRootsFile(), 'utf-8'));
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (typeof entry === 'string' && entry.trim()) {
+          const real = resolveRealTargetPath(entry);
+          if (real) trustedRoots.add(real);
+        }
+      }
+    }
+  } catch {
+    // 首次运行或文件损坏：从空集合开始
+  }
+  return trustedRoots;
+}
+
+function persistTrustedRoots() {
+  try {
+    const file = getTrustedRootsFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify([...loadTrustedRoots()], null, 2), 'utf-8');
+  } catch (err) {
+    console.error('[main] failed to persist trusted roots', err);
+  }
+}
+
+// 单文件授权集合：用户经系统对话框/启动参数打开的单个文件可写，不扩大为整个目录。
+const trustedFiles = new Set();
+
+function isInsideUserData(realPath) {
+  if (!realPath) return false;
+  const userDataReal = resolveRealTargetPath(app.getPath('userData'));
+  if (!userDataReal) return false;
+  return isPathWithin(userDataReal, realPath);
+}
+
+function registerTrustedFile(filePath) {
+  const real = resolveRealTargetPath(filePath);
+  if (!real) return;
+  if (isInsideUserData(real)) return;
+  trustedFiles.add(real);
+}
+
+function addTrustedRoot(rootPath) {
+  if (typeof rootPath !== 'string' || rootPath.trim() === '') return;
+  const real = resolveRealTargetPath(rootPath);
+  if (!real) return;
+  if (isSensitivePath(real)) return;
+  const roots = loadTrustedRoots();
+  if (roots.has(real)) return;
+  roots.add(real);
+  persistTrustedRoots();
+}
+
+function getSensitivePaths() {
+  const paths = [];
+  try {
+    paths.push(app.getPath('home'));
+  } catch {
+    /* ignore */
+  }
+  try {
+    paths.push(app.getPath('userData'));
+  } catch {
+    /* ignore */
+  }
+  paths.push(pluginsDir);
+  try {
+    paths.push(app.getAppPath());
+  } catch {
+    /* ignore */
+  }
+  return paths
+    .filter((p) => typeof p === 'string' && p.length > 0)
+    .map((p) => resolveRealTargetPath(p) || resolvePath(p));
+}
+
+// 磁盘根目录、用户主目录、userData、pluginsDir、app 根目录，以及这些目录的上级。
+function isSensitivePath(targetPath) {
+  const real = resolveRealTargetPath(targetPath);
+  if (!real) return true;
+  const root = parse(real).root;
+  if (root && resolvePath(root) === real) return true;
+  for (const sensitive of getSensitivePaths()) {
+    if (isPathWithin(real, sensitive)) return true;
+  }
+  return false;
+}
+
+function isPathInTrustedRoot(realPath) {
+  if (trustedFiles.has(realPath)) return true;
+  for (const root of loadTrustedRoots()) {
+    if (isPathWithin(root, realPath)) return true;
+  }
+  return false;
+}
+
+// 校验通过后，基于真实父目录 + 原始末段名构造 canonical 操作路径：
+// - 中间符号链接全部按真实路径展开，不再把调用方原始路径交给 fs
+// - 保留末段大小写（支持仅改大小写重命名），且对符号链接条目本身操作时不误伤链接目标
+function toCanonicalEntryPath(targetPath, validatedRealPath) {
+  const resolved = resolvePath(targetPath);
+  const parentReal = resolveRealTargetPath(dirname(resolved));
+  if (!parentReal) return validatedRealPath;
+  return join(parentReal, basename(resolved));
+}
+
+// 高危文件操作前校验目标位于受信任根目录/已授权文件；历史目录先询问用户是否信任其父目录。
+// 返回已校验的 canonical 路径；拒绝时返回 null。
+async function ensureTrustedTarget(targetPath, win) {
+  const real = resolveRealTargetPath(targetPath);
+  if (!real) return null;
+  if (isSensitivePath(real)) return null;
+  if (isInsideUserData(real)) return null;
+  const entryPath = toCanonicalEntryPath(targetPath, real);
+  const realTrusted = isPathInTrustedRoot(real);
+  const entryTrusted = isPathInTrustedRoot(entryPath);
+  if (realTrusted && entryTrusted) return entryPath;
+  // 真实目标可信但条目父目录不在信任内（例如不受信任目录里的符号链接指向受信任文件）：拒绝
+  if (realTrusted && !entryTrusted) return null;
+  if (!win) return null;
+
+  const parent = dirname(real);
+  // 不允许把敏感目录（主目录、userData 等）登记为受信任根
+  if (isSensitivePath(parent)) return null;
+
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    title: 'Trust Folder',
+    message: `Allow MarkEdit to modify files in this folder?\n\n${parent}`,
+    buttons: ['Cancel', 'Trust'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1) return null;
+  addTrustedRoot(parent);
+  return isPathInTrustedRoot(real) && isPathInTrustedRoot(entryPath) ? entryPath : null;
+}
+
+// 写入型 IPC 统一校验：受信任根/已授权文件，否则按需询问信任父目录；userData 一律拒绝。
+// 返回已校验的 canonical 路径；拒绝时返回 null。
+async function ensureWritableTarget(targetPath, win) {
+  const real = resolveRealTargetPath(targetPath);
+  if (!real) return null;
+  if (isInsideUserData(real)) return null;
+  if (isSensitivePath(real)) return null;
+  const entryPath = toCanonicalEntryPath(targetPath, real);
+  if (isPathInTrustedRoot(real) && isPathInTrustedRoot(entryPath)) return entryPath;
+  if (isPathInTrustedRoot(real)) return null;
+  return ensureTrustedTarget(targetPath, win);
 }
 
 // ===== 自定义协议：serve dist 文件 + 插件文件 =====
@@ -196,6 +452,15 @@ function createWindow() {
 
   const win = new BrowserWindow(winOptions);
 
+  // 窗口状态变化推送给渲染进程（自定义标题栏用）
+  const sendMaximizedState = () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('window:maximized-changed', win.isMaximized());
+    }
+  };
+  win.on('maximize', sendMaximizedState);
+  win.on('unmaximize', sendMaximizedState);
+
   // 首帧可绘制后再显示，避免空白等待态
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) win.show();
@@ -278,15 +543,20 @@ function createWindow() {
 // ===== IPC Handlers =====
 
 // 获取启动参数（用于双击打开文件/文件夹）
-ipcMain.handle('app:getStartupArgs', () => {
+ipcMain.handle('app:getStartupArgs', (event) => {
+  assertTrustedSender(event);
   // 跳过 process.execPath，只返回文件/文件夹路径
   return process.argv
     .filter((arg) => arg && arg !== process.execPath)
     .map((arg) => {
       try {
         const stat = statSync(arg);
-        if (stat.isDirectory()) return { type: 'folder', path: arg };
+        if (stat.isDirectory()) {
+          addTrustedRoot(arg);
+          return { type: 'folder', path: arg };
+        }
         if (stat.isFile()) {
+          registerTrustedFile(arg);
           // 读取文件内容，确保渲染进程打开时不是空白
           try {
             const content = readFileSync(arg, 'utf-8');
@@ -305,17 +575,46 @@ ipcMain.handle('app:getStartupArgs', () => {
 });
 
 // 文件操作
-ipcMain.handle('file:read', async (_e, filePath) => {
+ipcMain.handle('file:read', async (event, filePath) => {
+  assertTrustedSender(event);
   const content = await readFile(filePath, 'utf-8');
   return { path: filePath, content };
 });
 
-ipcMain.handle('file:write', async (_e, filePath, content) => {
-  await writeFile(filePath, content, 'utf-8');
+ipcMain.handle('file:write', async (event, filePath, content) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realPath = await ensureWritableTarget(filePath, win);
+  if (!realPath) {
+    throw new Error('Write target is not trusted');
+  }
+  await writeFile(realPath, content, 'utf-8');
   return true;
 });
 
-ipcMain.handle('file:saveDialog', async (_e, defaultPath) => {
+ipcMain.handle('file:create', async (event, filePath, content = '') => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realPath = await ensureWritableTarget(filePath, win);
+  if (!realPath) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  try {
+    await writeFile(realPath, typeof content === 'string' ? content : '', {
+      encoding: 'utf-8',
+      flag: 'wx',
+    });
+    return { ok: true };
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return { ok: false, reason: 'exists' };
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('file:saveDialog', async (event, defaultPath) => {
+  assertTrustedSender(event);
   const win = BrowserWindow.getFocusedWindow();
   if (!win) return null;
   const result = await dialog.showSaveDialog(win, {
@@ -327,30 +626,49 @@ ipcMain.handle('file:saveDialog', async (_e, defaultPath) => {
       { name: 'All Files', extensions: ['*'] },
     ],
   });
-  return result.canceled ? null : result.filePath;
+  if (result.canceled || !result.filePath) return null;
+  registerTrustedFile(result.filePath);
+  return result.filePath;
 });
 
-ipcMain.handle('file:rename', async (_e, oldPath, newPath) => {
+ipcMain.handle('file:rename', async (event, oldPath, newPath) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realOld = await ensureTrustedTarget(oldPath, win);
+  if (!realOld) return false;
+  const realNew = await ensureTrustedTarget(newPath, win);
+  if (!realNew) return false;
   try {
-    await rename(oldPath, newPath);
+    await rename(realOld, realNew);
     return true;
   } catch {
     return false;
   }
 });
 
-ipcMain.handle('file:delete', async (_e, filePath) => {
+ipcMain.handle('file:delete', async (event, filePath) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realPath = await ensureTrustedTarget(filePath, win);
+  if (!realPath) return false;
   try {
-    await unlink(filePath);
+    await shell.trashItem(realPath);
     return true;
   } catch {
     return false;
   }
 });
 
-ipcMain.handle('dir:delete', async (_e, dirPath) => {
+ipcMain.handle('dir:delete', async (event, dirPath) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realPath = await ensureTrustedTarget(dirPath, win);
+  if (!realPath) return false;
   try {
-    await rm(dirPath, { recursive: true, force: true });
+    await shell.trashItem(realPath);
     return true;
   } catch {
     return false;
@@ -358,7 +676,8 @@ ipcMain.handle('dir:delete', async (_e, dirPath) => {
 });
 
 // 对话框
-ipcMain.handle('dialog:openFile', async () => {
+ipcMain.handle('dialog:openFile', async (event) => {
+  assertTrustedSender(event);
   const win = BrowserWindow.getFocusedWindow();
   if (!win) return null;
   const result = await dialog.showOpenDialog(win, {
@@ -370,22 +689,27 @@ ipcMain.handle('dialog:openFile', async () => {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   const filePath = result.filePaths[0];
+  registerTrustedFile(filePath);
   const content = await readFile(filePath, 'utf-8');
   return { path: filePath, content };
 });
 
-ipcMain.handle('dialog:openFolder', async () => {
+ipcMain.handle('dialog:openFolder', async (event) => {
+  assertTrustedSender(event);
   const win = BrowserWindow.getFocusedWindow();
   if (!win) return null;
   const result = await dialog.showOpenDialog(win, {
     properties: ['openDirectory'],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
-  return { path: result.filePaths[0] };
+  const folderPath = result.filePaths[0];
+  addTrustedRoot(folderPath);
+  return { path: folderPath };
 });
 
 // 目录操作
-ipcMain.handle('dir:list', async (_e, dirPath) => {
+ipcMain.handle('dir:list', async (event, dirPath) => {
+  assertTrustedSender(event);
   try {
     const entries = await readdir(dirPath, { withFileTypes: true });
     // 按类型排序：目录在前，文件在后，各按名称排序
@@ -405,13 +729,21 @@ ipcMain.handle('dir:list', async (_e, dirPath) => {
   }
 });
 
-ipcMain.handle('dir:ensure', async (_e, dirPath) => {
-  await mkdir(dirPath, { recursive: true });
+ipcMain.handle('dir:ensure', async (event, dirPath) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realPath = await ensureWritableTarget(dirPath, win);
+  if (!realPath) {
+    throw new Error('Directory target is not trusted');
+  }
+  await mkdir(realPath, { recursive: true });
   return true;
 });
 
 // 确认对话框（用于文件夹信任提示）
-ipcMain.handle('dialog:confirm', async (_e, message, title) => {
+ipcMain.handle('dialog:confirm', async (event, message, title, trustFolderPath) => {
+  assertTrustedSender(event);
   const win = BrowserWindow.getFocusedWindow();
   if (!win) return false;
   const result = await dialog.showMessageBox(win, {
@@ -422,11 +754,16 @@ ipcMain.handle('dialog:confirm', async (_e, message, title) => {
     defaultId: 0,
     cancelId: 0,
   });
-  return result.response === 1;
+  const trusted = result.response === 1;
+  if (trusted && typeof trustFolderPath === 'string' && trustFolderPath.trim() !== '') {
+    addTrustedRoot(trustFolderPath);
+  }
+  return trusted;
 });
 
 // 未保存更改确认对话框（保存 / 不保存 / 取消）
 ipcMain.handle('dialog:confirmUnsaved', async (event, message, title) => {
+  assertTrustedSender(event);
   const win =
     BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
   if (!win) return 'cancel';
@@ -443,71 +780,218 @@ ipcMain.handle('dialog:confirmUnsaved', async (event, message, title) => {
 });
 
 // 图片处理
-ipcMain.handle('image:copy', async (_e, sourcePath, workspaceRoot) => {
-  const imagesDir = join(workspaceRoot, 'assets', 'images');
-  const thumbsDir = join(workspaceRoot, 'assets', 'images', 'thumb');
-  await mkdir(imagesDir, { recursive: true });
-  await mkdir(thumbsDir, { recursive: true });
+const IMAGE_EXTENSION_BY_FORMAT = {
+  png: '.png',
+  jpg: '.jpg',
+  jpeg: '.jpg',
+  gif: '.gif',
+  webp: '.webp',
+  bmp: '.bmp',
+};
+
+const ALLOWED_IMAGE_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+]);
+
+function getImageExtension(format) {
+  const key = typeof format === 'string' ? format.toLowerCase() : '';
+  return IMAGE_EXTENSION_BY_FORMAT[key] || '.png';
+}
+
+// 从文件头魔数识别图片格式（裸 base64 调用方不带 MIME 前缀）
+function detectImageExtension(buffer) {
+  if (!Buffer.isBuffer(buffer)) return null;
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return '.png';
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return '.jpg';
+  }
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return '.gif';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return '.webp';
+  }
+  if (buffer.length >= 2 && buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    return '.bmp';
+  }
+  return null;
+}
+
+function buildUniqueImageFilename(data, ext) {
+  const digest = createHash('sha256').update(data).digest('hex').slice(0, 12);
+  const nonce = randomBytes(4).toString('hex');
+  return `img-${digest}-${Date.now()}-${nonce}${ext}`;
+}
+
+async function writeUniqueImageFile(imagesDir, data, ext) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const filename = buildUniqueImageFilename(data, ext);
+    const destPath = join(imagesDir, filename);
+    if (!isPathInside(imagesDir, destPath)) continue;
+    try {
+      await writeFile(destPath, data, { flag: 'wx' });
+      return { filename, destPath };
+    } catch (err) {
+      if (err && err.code === 'EEXIST') continue;
+      throw err;
+    }
+  }
+  throw new Error('failed_to_allocate_image_name');
+}
+
+// 图片写入的工作区根：必须是已存在目录，校验真实路径受信任后返回 canonical 目录。
+async function ensureImageWorkspace(workspaceRoot, win) {
+  const real = resolveRealTargetPath(workspaceRoot);
+  if (!real || isSensitivePath(real) || isInsideUserData(real)) return null;
+  try {
+    if (!statSync(real).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  if (isPathInTrustedRoot(real)) return real;
+  const authorized = await ensureWritableTarget(workspaceRoot, win);
+  return authorized ? real : null;
+}
+
+ipcMain.handle('image:copy', async (event, sourcePath, workspaceRoot) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realWorkspaceRoot = await ensureImageWorkspace(workspaceRoot, win);
+  if (!realWorkspaceRoot) {
+    return { success: false, reason: 'forbidden' };
+  }
+  const realSource = resolveRealTargetPath(sourcePath);
+  if (
+    !realSource ||
+    isSensitivePath(realSource) ||
+    isInsideUserData(realSource) ||
+    !isPathInTrustedRoot(realSource) ||
+    !ALLOWED_IMAGE_EXTENSIONS.has(extname(realSource).toLowerCase())
+  ) {
+    return { success: false, reason: 'invalid_source' };
+  }
+
+  // 先解析真实路径并确认不会经 assets 符号链接逃出工作区，再对 canonical 路径 mkdir
+  const imagesDir = join(realWorkspaceRoot, 'assets', 'images');
+  const thumbsDir = join(realWorkspaceRoot, 'assets', 'images', 'thumb');
+  const realImagesDir = resolveRealTargetPath(imagesDir);
+  const realThumbsDir = resolveRealTargetPath(thumbsDir);
+  if (
+    !realImagesDir ||
+    !realThumbsDir ||
+    !isPathInside(realWorkspaceRoot, realImagesDir) ||
+    !isPathInside(realWorkspaceRoot, realThumbsDir)
+  ) {
+    return { success: false, reason: 'forbidden' };
+  }
+  await mkdir(realImagesDir, { recursive: true });
+  await mkdir(realThumbsDir, { recursive: true });
 
   const hash = createHash('md5')
-    .update(sourcePath + Date.now())
+    .update(realSource + Date.now())
     .digest('hex')
     .slice(0, 8);
-  const ext = extname(sourcePath);
+  const ext = extname(realSource);
   const filename = `${hash}${ext}`;
-  const destPath = join(imagesDir, filename);
+  const destPath = join(realImagesDir, filename);
 
-  await copyFile(sourcePath, destPath);
+  await copyFile(realSource, destPath);
 
   // 生成缩略图（通过 nativeImage）
   const img = nativeImage.createFromPath(destPath);
   if (!img.isEmpty()) {
     const thumb = img.resize({ width: 200 });
     const thumbFilename = `${hash}_thumb${ext}`;
-    await writeFile(join(thumbsDir, thumbFilename), thumb.toPNG());
+    await writeFile(join(realThumbsDir, thumbFilename), thumb.toPNG());
   }
 
   return { filename, path: destPath };
 });
 
-ipcMain.handle('image:writeBase64', async (_e, workspaceRoot, base64Data, filename) => {
-  const imagesDir = join(workspaceRoot, 'assets', 'images');
-  const thumbsDir = join(workspaceRoot, 'assets', 'images', 'thumb');
-  await mkdir(imagesDir, { recursive: true });
-  await mkdir(thumbsDir, { recursive: true });
+ipcMain.handle('image:writeBase64', async (event, workspaceRoot, base64Data, _filename) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const realWorkspaceRoot = await ensureImageWorkspace(workspaceRoot, win);
+  if (!realWorkspaceRoot) {
+    return { success: false, reason: 'forbidden' };
+  }
 
-  // 从 base64 解析格式
-  const matches = base64Data.match(/^data:image\/(\w+);base64,(.+)$/);
-  const ext = matches ? `.${matches[1]}` : '.png';
+  // 先解析真实路径并确认不会经 assets 符号链接逃出工作区，再对 canonical 路径 mkdir
+  const imagesDir = join(realWorkspaceRoot, 'assets', 'images');
+  const thumbsDir = join(realWorkspaceRoot, 'assets', 'images', 'thumb');
+  const realImagesDir = resolveRealTargetPath(imagesDir);
+  const realThumbsDir = resolveRealTargetPath(thumbsDir);
+  if (
+    !realImagesDir ||
+    !realThumbsDir ||
+    !isPathInside(realWorkspaceRoot, realImagesDir) ||
+    !isPathInside(realWorkspaceRoot, realThumbsDir)
+  ) {
+    return { success: false, reason: 'forbidden' };
+  }
+  await mkdir(realImagesDir, { recursive: true });
+  await mkdir(realThumbsDir, { recursive: true });
+
+  // 从 base64 解析格式；文件名完全由主进程生成，不信任调用方传入的 filename
+  const matches = /^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/.exec(base64Data);
   const data = matches ? Buffer.from(matches[2], 'base64') : Buffer.from(base64Data, 'base64');
+  const ext = matches
+    ? getImageExtension(matches[1])
+    : detectImageExtension(data) || '.png';
 
-  const hash = createHash('md5')
-    .update(base64Data.slice(0, 100) + Date.now())
-    .digest('hex')
-    .slice(0, 8);
-  const imageFilename = filename || `${hash}${ext}`;
-  const destPath = join(imagesDir, imageFilename);
-
-  await writeFile(destPath, data);
+  const { filename, destPath } = await writeUniqueImageFile(realImagesDir, data, ext);
 
   // 缩略图
   const img = nativeImage.createFromPath(destPath);
   if (!img.isEmpty()) {
     const thumb = img.resize({ width: 200 });
-    const thumbFilename = `${hash}_thumb${ext}`;
-    await writeFile(join(thumbsDir, thumbFilename), thumb.toPNG());
+    const thumbFilename = `${filename.replace(/\.[^.]+$/, '')}_thumb${ext}`;
+    await writeFile(join(realThumbsDir, thumbFilename), thumb.toPNG());
   }
 
-  return { filename: imageFilename, path: destPath };
+  return { filename, path: destPath };
 });
 
 // 系统路径
-ipcMain.handle('app:getPath', () => {
+ipcMain.handle('app:getPath', (event) => {
+  assertTrustedSender(event);
   return app.getPath('documents');
 });
 
 // ===== 全局搜索 =====
-ipcMain.handle('search:files', async (_e, root, query) => {
+ipcMain.handle('search:files', async (event, root, query) => {
+  assertTrustedSender(event);
   if (!root || !query || query.trim().length === 0) return [];
   const results = [];
   const maxResults = 200;
@@ -660,7 +1144,8 @@ ipcMain.on('language:changed', (_e, lang) => {
 });
 
 // 插件系统
-ipcMain.handle('plugins:openDir', async () => {
+ipcMain.handle('plugins:openDir', async (event) => {
+  assertTrustedSender(event);
   try {
     await mkdir(pluginsDir, { recursive: true });
     await shell.openPath(pluginsDir);
@@ -669,7 +1154,8 @@ ipcMain.handle('plugins:openDir', async () => {
   }
 });
 
-ipcMain.handle('plugins:scan', async () => {
+ipcMain.handle('plugins:scan', async (event) => {
+  assertTrustedSender(event);
   try {
     await mkdir(pluginsDir, { recursive: true });
     const entries = await readdir(pluginsDir, { withFileTypes: true });
@@ -748,73 +1234,236 @@ ipcMain.handle('window:isMaximized', () => {
 });
 
 // ===== 下载更新 =====
+const APP_REPO_RELEASE_PREFIX = '/jauxgit/editor-app/releases/download/';
+const ALLOWED_RELEASE_CDN_HOSTS = new Set([
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_DOWNLOAD_REDIRECTS = 5;
+const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+// 本次运行中由 download:start 成功写盘的安装包路径
+const trustedInstallers = new Set();
+
+function parseHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.trim() === '') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// 初始下载地址只允许本应用的 GitHub Release 资产路径
+function isAllowedDownloadUrl(rawUrl) {
+  const parsed = parseHttpsUrl(rawUrl);
+  if (!parsed) return false;
+  return (
+    parsed.hostname.toLowerCase() === 'github.com' &&
+    parsed.pathname.startsWith(APP_REPO_RELEASE_PREFIX)
+  );
+}
+
+// 重定向目标：github.com 仅限本仓库 Release 路径；或 GitHub Release 资产 CDN
+function isAllowedReleaseRedirectUrl(rawUrl) {
+  const parsed = parseHttpsUrl(rawUrl);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'github.com') {
+    return parsed.pathname.startsWith(APP_REPO_RELEASE_PREFIX);
+  }
+  return ALLOWED_RELEASE_CDN_HOSTS.has(host);
+}
+
+// 手动逐跳跟随重定向，每一跳都校验来源，避免被白名单域名重定向到任意主机
+async function fetchAllowedRelease(initialUrl) {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop++) {
+    const response = await net.fetch(currentUrl, { redirect: 'manual' });
+    if (REDIRECT_STATUSES.has(response.status)) {
+      try {
+        await response.body?.cancel?.();
+      } catch {
+        /* ignore */
+      }
+      if (hop === MAX_DOWNLOAD_REDIRECTS) {
+        return { response: null, error: 'too_many_redirects' };
+      }
+      const location = response.headers.get('location');
+      if (!location) return { response: null, error: 'invalid_redirect' };
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl).toString();
+      } catch {
+        return { response: null, error: 'invalid_redirect' };
+      }
+      if (!isAllowedReleaseRedirectUrl(nextUrl)) {
+        return { response: null, error: 'untrusted_redirect' };
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    if (response.url && !isAllowedReleaseRedirectUrl(response.url)) {
+      return { response: null, error: 'untrusted_redirect' };
+    }
+    return { response, error: null };
+  }
+  return { response: null, error: 'too_many_redirects' };
+}
+
+function writeStreamChunk(stream, chunk) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    stream.write(chunk, (err) => {
+      if (err) rejectPromise(err);
+      else resolvePromise();
+    });
+  });
+}
+
+function endWriteStream(stream) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    stream.once('error', rejectPromise);
+    stream.end(() => resolvePromise());
+  });
+}
+
+function destroyWriteStream(stream) {
+  return new Promise((resolvePromise) => {
+    if (!stream || stream.destroyed) return resolvePromise();
+    stream.once('close', () => resolvePromise());
+    stream.destroy();
+  });
+}
+
 // 只负责下载到 userData/updates，不再自动打开安装界面。
 // 静默安装 + 重启由 installAndRestart 处理。
-ipcMain.handle('download:start', async (event, { url, filename }) => {
+ipcMain.handle('download:start', async (event, payload) => {
+  assertTrustedSender(event);
+  const { url, filename } = payload || {};
+  if (!isAllowedDownloadUrl(url)) {
+    return { success: false, reason: 'untrusted_download_url' };
+  }
+
   const win =
     BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
   if (!win) return { success: false, reason: 'no_window' };
 
   const updatesDir = join(app.getPath('userData'), 'updates');
   await mkdir(updatesDir, { recursive: true });
-  const safeName = (filename || 'MarkEdit.Setup.exe').replace(/[<>:"/\\|?*]/g, '_');
-  const filePath = join(updatesDir, safeName);
+  const safeName = (typeof filename === 'string' && filename ? filename : 'MarkEdit.Setup.exe')
+    .replace(/[<>:"/\\|?*]/g, '_')
+    .replace(/^\.+/, '');
+  const filePath = join(updatesDir, safeName || 'MarkEdit.Setup.exe');
+  // 每次下载使用独立临时文件，避免同名并发下载互相删除/破坏
+  const partPath = `${filePath}.${randomBytes(6).toString('hex')}.part`;
+  const sendProgress = (data) => {
+    if (!win.isDestroyed()) win.webContents.send('download:progress', data);
+  };
 
-  // 清理上次残留的同名安装包
+  let stream = null;
   try {
-    await unlink(filePath);
-  } catch {
-    /* 不存在则忽略 */
-  }
-
-  try {
-    const response = await net.fetch(url);
+    const { response, error } = await fetchAllowedRelease(url);
+    if (error || !response) {
+      return { success: false, reason: error || 'download_failed' };
+    }
     if (!response.ok || !response.body) {
       return { success: false, reason: `HTTP ${response.status}` };
     }
 
     const total = parseInt(response.headers.get('content-length') || '0', 10);
+    if (Number.isFinite(total) && total > MAX_DOWNLOAD_BYTES) {
+      return { success: false, reason: 'file_too_large' };
+    }
+
+    stream = createWriteStream(partPath, { flags: 'wx' });
+    stream.on('error', (err) => {
+      console.error('[main] download stream error', err);
+    });
+
     let downloaded = 0;
-    const chunks = [];
 
     const reader = response.body.getReader();
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (value) {
-        chunks.push(value);
-        downloaded += value.length;
-        if (total > 0) {
-          win.webContents.send('download:progress', {
-            received: downloaded,
-            total,
-            percent: Math.round((downloaded / total) * 100),
-          });
-        }
+      if (!value) continue;
+      downloaded += value.length;
+      if (downloaded > MAX_DOWNLOAD_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error('file_too_large');
+      }
+      await writeStreamChunk(stream, value);
+      if (total > 0) {
+        sendProgress({
+          received: downloaded,
+          total,
+          percent: Math.round((downloaded / total) * 100),
+        });
       }
     }
 
-    const totalLength = chunks.reduce((s, c) => s + c.length, 0);
-    const buffer = Buffer.alloc(totalLength);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffer.set(chunk, offset);
-      offset += chunk.length;
-    }
-    await writeFile(filePath, buffer);
+    await endWriteStream(stream);
+    stream = null;
+    // 完整写入后原子替换目标文件（不预先删除旧文件）
+    await rename(partPath, filePath);
+    const realFilePath = resolveRealTargetPath(filePath);
+    if (realFilePath) trustedInstallers.add(realFilePath);
 
-    win.webContents.send('download:progress', {
+    sendProgress({
       done: true,
       filePath,
-      received: totalLength,
-      total: totalLength,
+      received: downloaded,
+      total: downloaded,
       percent: 100,
     });
 
     return { success: true, filePath };
   } catch (err) {
-    return { success: false, reason: err.message };
+    await destroyWriteStream(stream);
+    try {
+      await unlink(partPath);
+    } catch {
+      /* 清理失败忽略 */
+    }
+    return {
+      success: false,
+      reason: err instanceof Error ? err.message : String(err),
+    };
   }
+});
+
+// 主进程发起的未保存确认：向发起窗口发 app:beforeUpdateInstall，等待 window:confirmUpdateInstall 回复。
+const pendingUpdateConfirmations = new Map();
+
+function requestUpdateInstallConfirmation(win) {
+  return new Promise((resolvePromise) => {
+    if (!win || win.isDestroyed?.() || win.webContents?.isDestroyed?.()) {
+      resolvePromise(false);
+      return;
+    }
+    const requestId = randomBytes(8).toString('hex');
+    let settled = false;
+    const finish = (allow) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pendingUpdateConfirmations.delete(requestId);
+      resolvePromise(Boolean(allow));
+    };
+    const timer = setTimeout(() => finish(false), 10 * 60 * 1000);
+    pendingUpdateConfirmations.set(requestId, finish);
+    win.once?.('closed', () => finish(false));
+    win.webContents.send('app:beforeUpdateInstall', requestId);
+  });
+}
+
+ipcMain.handle('window:confirmUpdateInstall', (event, requestId, allow) => {
+  assertTrustedSender(event);
+  const finish = pendingUpdateConfirmations.get(requestId);
+  if (!finish) return;
+  finish(allow);
 });
 
 /**
@@ -822,12 +1471,33 @@ ipcMain.handle('download:start', async (event, { url, filename }) => {
  * - Windows NSIS: /S 静默 + 安装完成后自动启动（runAfterFinish）
  * - 先 spawn 安装程序，再退出当前进程，避免文件被占用
  */
-ipcMain.handle('update:installAndRestart', async (_e, installerPath) => {
+ipcMain.handle('update:installAndRestart', async (event, installerPath) => {
+  assertTrustedSender(event);
   if (!installerPath || typeof installerPath !== 'string') {
     return { success: false, reason: 'invalid_path' };
   }
-  if (!existsSync(installerPath)) {
+
+  const updatesDir = join(app.getPath('userData'), 'updates');
+  const realUpdatesDir = resolveRealTargetPath(updatesDir);
+  const resolvedPath = resolveRealTargetPath(installerPath);
+  if (
+    !realUpdatesDir ||
+    !resolvedPath ||
+    !isPathInside(realUpdatesDir, resolvedPath) ||
+    !trustedInstallers.has(resolvedPath)
+  ) {
+    return { success: false, reason: 'untrusted_installer' };
+  }
+  if (!existsSync(resolvedPath)) {
     return { success: false, reason: 'installer_not_found' };
+  }
+
+  // 先由主进程强制确认未保存文档，任何调用方都无法绕过
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  const confirmed = await requestUpdateInstallConfirmation(win);
+  if (!confirmed) {
+    return { success: false, reason: 'canceled' };
   }
 
   try {
@@ -837,23 +1507,41 @@ ipcMain.handle('update:installAndRestart', async (_e, installerPath) => {
     if (platform === 'win32') {
       // NSIS silent install. /S = silent; electron-builder keeps previous install dir.
       // Detached so installer continues after we quit.
-      child = spawn(installerPath, ['/S'], {
+      child = spawn(resolvedPath, ['/S'], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
       });
     } else if (platform === 'darwin') {
       // macOS: open the dmg/pkg — silent overwrite is limited without elevated tools
-      child = spawn('open', [installerPath], {
+      child = spawn('open', [resolvedPath], {
         detached: true,
         stdio: 'ignore',
       });
     } else {
       // Linux AppImage or generic executable
-      child = spawn(installerPath, [], {
+      child = spawn(resolvedPath, [], {
         detached: true,
         stdio: 'ignore',
       });
+    }
+
+    // spawn 的错误通过异步 error 事件返回，必须等待成功启动后才退出应用
+    const spawned = await new Promise((resolvePromise) => {
+      let settled = false;
+      const finish = (ok, reason) => {
+        if (settled) return;
+        settled = true;
+        resolvePromise({ ok, reason });
+      };
+      child.once('spawn', () => finish(true));
+      child.once('error', (err) => {
+        finish(false, err instanceof Error ? err.message : String(err));
+      });
+    });
+
+    if (!spawned.ok) {
+      return { success: false, reason: spawned.reason || 'spawn_failed' };
     }
 
     child.unref();
@@ -870,7 +1558,7 @@ ipcMain.handle('update:installAndRestart', async (_e, installerPath) => {
 
     return { success: true };
   } catch (err) {
-    return { success: false, reason: err.message };
+    return { success: false, reason: err instanceof Error ? err.message : String(err) };
   }
 });
 
@@ -889,3 +1577,17 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
+// 供聚焦单元测试引用的纯逻辑辅助函数
+export {
+  buildUniqueImageFilename,
+  detectImageExtension,
+  getImageExtension,
+  isAllowedDownloadUrl,
+  isAllowedReleaseRedirectUrl,
+  isPathInside,
+  isPathWithin,
+  isSensitivePath,
+  isTrustedSenderUrl,
+  resolveRealTargetPath,
+};

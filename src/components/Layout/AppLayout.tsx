@@ -310,36 +310,64 @@ export function AppLayout() {
 
       const filePaths: string[] = [];
       const dirPaths: string[] = [];
+      const seenFiles = new Set<string>();
+      const seenDirs = new Set<string>();
+
+      const resolveFilePath = (file: File | null | undefined): string => {
+        if (!file) return '';
+        const fromBridge = api.getPathForFile?.(file);
+        if (fromBridge) return fromBridge;
+        return (file as unknown as { path?: string }).path || '';
+      };
 
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (item.kind !== 'file') continue;
-        const entry = item.webkitGetAsEntry();
-        if (!entry) continue;
+        const entry = item.webkitGetAsEntry?.();
+        const file = item.getAsFile();
+        const resolved = resolveFilePath(file);
 
-        if (entry.isFile) {
-          const file = item.getAsFile();
-          if (file) {
-            const p = (file as unknown as { path: string }).path;
-            if (p) filePaths.push(p);
+        if (entry?.isDirectory) {
+          if (resolved) {
+            if (!seenDirs.has(resolved)) {
+              seenDirs.add(resolved);
+              dirPaths.push(resolved);
+            }
+            continue;
           }
-        } else if (entry.isDirectory) {
-          // 从子文件路径推断目录路径
+          // 温和兜底：当 getPathForFile 不可用时尝试从子文件路径推断目录路径
           const dirName = entry.name;
           const files = e.dataTransfer?.files;
           if (files) {
             for (let j = 0; j < files.length; j++) {
-              const fp = (files[j] as unknown as { path?: string }).path;
+              const fp = resolveFilePath(files[j]);
               if (fp) {
                 const sep = fp.includes('\\') ? '\\' : '/';
                 const needle = sep + dirName + sep;
                 const idx = fp.indexOf(needle);
                 if (idx !== -1) {
-                  dirPaths.push(fp.substring(0, idx + dirName.length + 1).replace(/[\\/]$/, ''));
+                  const inferred = fp.substring(0, idx + dirName.length + 1).replace(/[\\/]$/, '');
+                  if (!seenDirs.has(inferred)) {
+                    seenDirs.add(inferred);
+                    dirPaths.push(inferred);
+                  }
                   break;
                 }
               }
             }
+          }
+        } else if (resolved && !seenFiles.has(resolved)) {
+          seenFiles.add(resolved);
+          filePaths.push(resolved);
+        }
+      }
+
+      if (filePaths.length === 0 && dirPaths.length === 0 && e.dataTransfer?.files) {
+        for (let j = 0; j < e.dataTransfer.files.length; j++) {
+          const fp = resolveFilePath(e.dataTransfer.files[j]);
+          if (fp && !seenFiles.has(fp)) {
+            seenFiles.add(fp);
+            filePaths.push(fp);
           }
         }
       }
@@ -368,7 +396,7 @@ export function AppLayout() {
         const msg = tRef.current('drag.trust.message', { folder: dir });
         const title = tRef.current('drag.trust.title');
         try {
-          const trusted = await api.showConfirmDialog(msg, title);
+          const trusted = await api.showConfirmDialog(msg, title, dir);
           if (trusted) setRoot(dir);
         } catch {
           // 对话框被关闭或出错时跳过
@@ -399,7 +427,7 @@ export function AppLayout() {
     window.electronAPI.onFolderOpened(async ({ path }) => {
       const msg = tRef.current('drag.trust.message', { folder: path });
       const title = tRef.current('drag.trust.title');
-      const trusted = await window.electronAPI!.showConfirmDialog(msg, title);
+      const trusted = await window.electronAPI!.showConfirmDialog(msg, title, path);
       if (trusted) setRoot(path);
     });
 
@@ -461,12 +489,13 @@ const wordCount = useMemo(() => {
         const latest = useWorkspaceStore.getState().openTabs.find((item) => item.path === scheduledPath);
         if (!latest || latest.isUntitled || !latest.isDirty) return;
         try {
+          const writtenContent = latest.content;
           setSaveStatus('saving');
-          await window.electronAPI!.writeFile(latest.path, latest.content);
-          // Path may have changed mid-write; only mark clean if still the same path.
+          await window.electronAPI!.writeFile(latest.path, writtenContent);
+          useWorkspaceStore.getState().markClean(latest.path, writtenContent);
+          // 仅在写盘后该标签确实恢复干净（写入期间无新编辑）时弹出已自动保存提示
           const after = useWorkspaceStore.getState().openTabs.find((item) => item.path === latest.path);
-          if (after && after.isDirty) {
-            useWorkspaceStore.getState().markClean(latest.path);
+          if (after && !after.isDirty) {
             showToast({ type: 'success', message: t('toast.autoSaveSuccess'), detail: latest.path, duration: 1800 });
           }
         } catch (error) {
@@ -852,14 +881,17 @@ const wordCount = useMemo(() => {
           {/* Search Panel (right side) — min-h-0 so child overflow-y can scroll */}
           <div
             className="shrink-0 self-stretch min-h-0 border-l overflow-hidden"
+            aria-hidden={!showSearchPanel}
+            inert={!showSearchPanel ? true : undefined}
             style={{
               width: showSearchPanel ? '280px' : '0px',
+              visibility: showSearchPanel ? 'visible' : 'hidden',
               borderColor: 'var(--border)',
-              transition: 'width 0.2s ease',
+              transition: 'width 0.2s ease, visibility 0.2s ease',
             }}
           >
             <div className="w-[280px] h-full min-h-0 flex flex-col">
-              <SearchPanel onClose={() => setShowSearchPanel(false)} />
+              <SearchPanel isOpen={showSearchPanel} onClose={() => setShowSearchPanel(false)} />
             </div>
           </div>
 
