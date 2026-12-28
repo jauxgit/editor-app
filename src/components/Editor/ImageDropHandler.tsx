@@ -1,5 +1,6 @@
 import { useEffect, useCallback } from 'react'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
+import { toDocRelativeImagePath } from '../../lib/markdown'
 
 interface Props {
   docPath: string
@@ -12,7 +13,7 @@ interface Props {
  * Electron 环境：通过 IPC 写入 assets/ 目录，使用缩略图渲染
  * 浏览器环境：退化为 base64 内联
  */
-export function useImageHandler({ containerRef, onInsertAtCursor }: Props) {
+export function useImageHandler({ docPath, containerRef, onInsertAtCursor }: Props) {
   const root = useWorkspaceStore(s => s.root)
 
   const processImage = useCallback(async (file: File) => {
@@ -32,15 +33,14 @@ export function useImageHandler({ containerRef, onInsertAtCursor }: Props) {
     // Electron 环境：写入文件系统
     if (window.electronAPI && root) {
       try {
-        const base64 = dataUrl.split(',')[1]
         const result = await window.electronAPI.writeBase64Image(
           root,
-          base64,
+          dataUrl,
           file.name
         )
-        if (result.success) {
-          // 使用缩略图路径在编辑器中渲染（如果有的话）
-          const displayPath = result.relativePath
+        if (result.success && result.relativePath) {
+          // 子目录文档需要相对于文档目录的路径，预览才能正确解析
+          const displayPath = toDocRelativeImagePath(result.relativePath, docPath, root)
           onInsertAtCursor(`![${alt}](${displayPath})`)
           return
         }
@@ -51,7 +51,7 @@ export function useImageHandler({ containerRef, onInsertAtCursor }: Props) {
 
     // 浏览器环境 fallback：内联 base64
     onInsertAtCursor(`![${alt}](${dataUrl})`)
-  }, [root, onInsertAtCursor])
+  }, [docPath, root, onInsertAtCursor])
 
   // 拖入事件
   useEffect(() => {

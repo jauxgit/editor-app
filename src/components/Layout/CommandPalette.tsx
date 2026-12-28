@@ -14,16 +14,33 @@ interface Props {
   onClose: () => void;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.getClientRects().length > 0 && el.getAttribute('aria-disabled') !== 'true',
+  );
+}
+
 export function CommandPalette({ isOpen, onClose }: Props) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const [visible, setVisible] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const t = useT();
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const results: Command[] = commands.search(query);
 
-  // 寮€鍚姩鐢?
   useEffect(() => {
     if (isOpen) {
       requestAnimationFrame(() => setVisible(true));
@@ -32,14 +49,58 @@ export function CommandPalette({ isOpen, onClose }: Props) {
     }
   }, [isOpen]);
 
-  // 鎵撳紑鏃惰仛鐒﹁緭鍏ユ骞堕噸缃?
+  // 打开时记录原焦点、重置输入并聚焦输入框；关闭时恢复焦点；处理 Tab 焦点陷阱与 Escape
   useEffect(() => {
-    if (isOpen) {
-      setQuery('');
-      setIndex(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
+    if (!isOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setQuery('');
+    setIndex(0);
+    const raf = requestAnimationFrame(() => inputRef.current?.focus());
+
+    const handleTrapKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusableElements(dialogRef.current);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !dialogRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', handleTrapKeyDown);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', handleTrapKeyDown);
+      const prev = previousFocusRef.current;
+      if (prev && prev.isConnected) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    };
   }, [isOpen]);
+
+  // 键盘上下移动时确保当前高亮项滚入可视区
+  useEffect(() => {
+    if (!isOpen) return;
+    const itemEl = listRef.current?.querySelector<HTMLElement>(`[data-cmd-index="${index}"]`);
+    itemEl?.scrollIntoView({ block: 'nearest' });
+  }, [index, isOpen]);
 
   // 键盘导航
   const handleKeyDown = useCallback(
@@ -47,7 +108,7 @@ export function CommandPalette({ isOpen, onClose }: Props) {
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault();
-          setIndex((i) => Math.min(i + 1, results.length - 1));
+          setIndex((i) => Math.min(i + 1, Math.max(0, results.length - 1)));
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -55,7 +116,7 @@ export function CommandPalette({ isOpen, onClose }: Props) {
           break;
         case 'Enter':
           e.preventDefault();
-          if (results[index]) {
+          if (results[index] && !results[index].disabledReason) {
             results[index].action();
             onClose();
           }
@@ -80,6 +141,11 @@ export function CommandPalette({ isOpen, onClose }: Props) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('home.commandPalette')}
+        tabIndex={-1}
         className={`w-full max-w-lg rounded-2xl border overflow-hidden transition-all duration-200 ${visible ? 'mark-ping' : ''}`}
         style={{
           background: 'var(--bg-elevated)',
@@ -125,6 +191,8 @@ export function CommandPalette({ isOpen, onClose }: Props) {
           />
           {query && (
             <button
+              type="button"
+              aria-label="Clear search"
               onClick={() => {
                 setQuery('');
                 setIndex(0);
@@ -143,41 +211,83 @@ export function CommandPalette({ isOpen, onClose }: Props) {
         </div>
 
         {/* Results list */}
-        <div className="max-h-80 overflow-y-auto py-1.5">
+        <div ref={listRef} role="listbox" className="max-h-80 overflow-y-auto py-1.5">
           {results.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm" style={{ color: 'var(--text-dim)' }}>
               {t('cmdPalette.noResults')}
             </div>
           ) : (
-            results.map((cmd, i) => (
-              <div
-                key={cmd.id}
-                onClick={() => {
-                  cmd.action();
-                  onClose();
-                }}
-                onMouseEnter={() => setIndex(i)}
-                className="flex items-center justify-between px-4 py-2 cursor-pointer text-[13px] transition-colors duration-75"
-                style={{
-                  background: i === index ? 'var(--accent)' : 'transparent',
-                  color: i === index ? 'var(--accent-contrast)' : 'var(--text-primary)',
-                  fontWeight: i === index ? 500 : 400,
-                }}
-              >
-                <span>{cmd.label}</span>
-                {cmd.category && (
-                  <span
-                    className="micro-label ml-4 shrink-0"
-                    style={{
-                      color: i === index ? 'var(--accent-contrast)' : 'var(--text-dim)',
-                      opacity: i === index ? 0.85 : 1,
-                    }}
-                  >
-                    {cmd.category}
-                  </span>
-                )}
-              </div>
-            ))
+            results.map((cmd, i) => {
+              const isDisabled = Boolean(cmd.disabledReason);
+              const isSelected = i === index;
+              return (
+                <div
+                  key={cmd.id}
+                  role="option"
+                  aria-selected={isSelected}
+                  aria-disabled={isDisabled || undefined}
+                  data-cmd-index={i}
+                  onClick={() => {
+                    if (isDisabled) return;
+                    cmd.action();
+                    onClose();
+                  }}
+                  onMouseEnter={() => setIndex(i)}
+                  className={`flex items-center justify-between px-4 py-2 text-[13px] transition-colors duration-75 ${
+                    isDisabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
+                  }`}
+                  style={{
+                    background: isSelected
+                      ? isDisabled
+                        ? 'var(--bg-hover)'
+                        : 'var(--accent)'
+                      : 'transparent',
+                    color: isSelected
+                      ? isDisabled
+                        ? 'var(--text-secondary)'
+                        : 'var(--accent-contrast)'
+                      : 'var(--text-primary)',
+                    fontWeight: isSelected ? 500 : 400,
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate">{cmd.label}</div>
+                    {isDisabled && (
+                      <div
+                        className="truncate text-[11px] mt-0.5"
+                        style={{ color: isSelected ? 'var(--text-secondary)' : 'var(--text-dim)' }}
+                      >
+                        {cmd.disabledReason}
+                      </div>
+                    )}
+                  </div>
+                  <div className="ml-4 flex items-center gap-2 shrink-0">
+                    {cmd.category && (
+                      <span
+                        className="micro-label"
+                        style={{
+                          color: isSelected && !isDisabled ? 'var(--accent-contrast)' : 'var(--text-dim)',
+                          opacity: isSelected && !isDisabled ? 0.85 : 1,
+                        }}
+                      >
+                        {cmd.category}
+                      </span>
+                    )}
+                    {cmd.shortcut && (
+                      <kbd
+                        className="px-1.5 py-0.5 rounded text-[10px] font-medium font-mono"
+                        style={{
+                          background: isSelected && !isDisabled ? 'rgba(255,255,255,0.18)' : 'var(--bg-hover)',
+                          color: isSelected && !isDisabled ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {cmd.shortcut}
+                      </kbd>
+                    )}
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
 

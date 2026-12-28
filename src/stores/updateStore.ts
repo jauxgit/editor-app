@@ -35,6 +35,8 @@ interface UpdateState {
   reset: () => void
 }
 
+let progressUnsubscribe: (() => void) | null = null
+
 function ensureProgressListener(
   set: (partial: Partial<UpdateState> | ((s: UpdateState) => Partial<UpdateState>)) => void,
   get: () => UpdateState,
@@ -43,7 +45,8 @@ function ensureProgressListener(
   const api = window.electronAPI
   if (!api?.onDownloadProgress) return
 
-  api.onDownloadProgress((data) => {
+  progressUnsubscribe?.()
+  progressUnsubscribe = api.onDownloadProgress((data) => {
     set({ progress: data.percent ?? 0 })
     if (data.done) {
       set({
@@ -53,7 +56,7 @@ function ensureProgressListener(
         showPrompt: true,
       })
     }
-  })
+  }) ?? null
   set({ _listening: true })
 }
 
@@ -115,9 +118,9 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       return
     }
 
-    const asset = pickInstallerAsset(get().assets)
+    const asset = pickInstallerAsset(get().assets, api.platform)
     if (!asset) {
-      set({ status: 'error', error: 'no_asset', showPrompt: true })
+      set({ status: 'error', error: 'no_matching_asset', showPrompt: true })
       return
     }
 
@@ -194,7 +197,9 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
   dismissPrompt: () => set({ showPrompt: false }),
 
-  reset: () =>
+  reset: () => {
+    progressUnsubscribe?.()
+    progressUnsubscribe = null
     set({
       status: 'idle',
       latestVersion: '',
@@ -203,5 +208,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       filePath: null,
       error: null,
       showPrompt: false,
-    }),
+      _listening: false,
+    })
+  },
 }))

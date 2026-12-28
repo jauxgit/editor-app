@@ -17,9 +17,19 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
   const [results, setResults] = useState<SearchResult[]>([])
   const [searching, setSearching] = useState(false)
   const [searched, setSearched] = useState(false)
+  const [stateRoot, setStateRoot] = useState(root)
   const inputRef = useRef<HTMLInputElement>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wasOpenRef = useRef(false)
+  const requestIdRef = useRef(0)
+
+  // root 变化时同步清空旧结果（渲染期调整 state，避免 effect 内级联渲染）
+  if (stateRoot !== root) {
+    setStateRoot(root)
+    setResults([])
+    setSearched(false)
+    setSearching(false)
+  }
 
   // 仅在面板打开时聚焦输入框（避免隐藏态抢焦点）
   useEffect(() => {
@@ -33,29 +43,44 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
   }, [isOpen])
 
   const doSearch = useCallback(async (q: string) => {
+    const reqId = ++requestIdRef.current
     if (!q.trim() || !root || !window.electronAPI) {
       setResults([])
       setSearched(false)
+      setSearching(false)
       return
     }
     setSearching(true)
     setSearched(true)
     try {
       const res = await window.electronAPI.searchFiles(root, q.trim())
+      if (reqId !== requestIdRef.current) return
       setResults(res)
     } catch {
+      if (reqId !== requestIdRef.current) return
       setResults([])
     } finally {
-      setSearching(false)
+      if (reqId === requestIdRef.current) setSearching(false)
     }
   }, [root])
 
   // 输入防抖搜索
   const handleChange = useCallback((value: string) => {
+    // 立即失效在途请求，避免防抖窗口内旧结果覆盖新输入
+    requestIdRef.current += 1
     setQuery(value)
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => doSearch(value), 300)
   }, [doSearch])
+
+  // 切换工作区根目录时立即失效在途搜索并取消待执行的防抖搜索
+  useEffect(() => {
+    requestIdRef.current += 1
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+  }, [root])
 
   // 点击结果：在当前工作区内打开，禁止改 root（避免树塌成文件父目录）
   const handleResultClick = useCallback(async (result: SearchResult) => {
@@ -174,7 +199,14 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
           />
           {query && (
             <button
-              onClick={() => { setQuery(''); setResults([]); setSearched(false); inputRef.current?.focus() }}
+              onClick={() => {
+                requestIdRef.current += 1
+                setQuery('')
+                setResults([])
+                setSearched(false)
+                setSearching(false)
+                inputRef.current?.focus()
+              }}
               className="flex items-center justify-center w-4 h-4 rounded transition-colors"
               style={{ color: 'var(--text-dim)' }}
               onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}

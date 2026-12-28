@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { useWorkspaceStore, normalizePath } from '../../stores/workspaceStore'
 import { useT } from '../../lib/i18n'
 import { useToastStore } from '../../stores/toastStore'
-import { createNamedFileInDir, renameEntry } from '../../lib/workspaceActions'
+import { createNamedFileInDir, renameEntry, saveTab } from '../../lib/workspaceActions'
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu/index'
 import type { FileEntry } from '../../types/electron'
 
@@ -17,6 +17,23 @@ function pathKey(path: string): string {
 
 function pathKeyEq(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b)
+}
+
+/** 判断 tabPath 是否等于 entryPath 或位于其目录内（按平台大小写规则） */
+function isPathUnderEntry(
+  tabPath: string,
+  entryPath: string,
+  isDirectory: boolean,
+  platform?: string,
+): boolean {
+  const caseInsensitive = platform !== 'linux'
+  const norm = (p: string) => {
+    const n = normalizePath(p)
+    return caseInsensitive ? n.toLowerCase() : n
+  }
+  const tabN = norm(tabPath)
+  const entryN = norm(entryPath)
+  return tabN === entryN || (isDirectory && tabN.startsWith(entryN + '/'))
 }
 
 interface TreeNodeProps {
@@ -380,6 +397,7 @@ export function FileTree() {
   const createBusyRef = useRef(false)
   const childrenMapRef = useRef(childrenMap)
   const entriesRef = useRef(entries)
+  const expandedDirsRef = useRef(expandedDirs)
 
   useEffect(() => {
     childrenMapRef.current = childrenMap
@@ -387,6 +405,9 @@ export function FileTree() {
   useEffect(() => {
     entriesRef.current = entries
   }, [entries])
+  useEffect(() => {
+    expandedDirsRef.current = expandedDirs
+  }, [expandedDirs])
 
   const root = useWorkspaceStore(s => s.root)
   const refreshSignal = useWorkspaceStore(s => s.refreshSignal)
@@ -403,8 +424,13 @@ export function FileTree() {
     let cancelled = false
 
     const loadRoot = async () => {
-      if (!root || !window.electronAPI) {
-        if (!cancelled) setEntries([])
+      const api = window.electronAPI
+      if (!root || !api) {
+        if (!cancelled) {
+          setEntries([])
+          setChildrenMap({})
+          setLoadingDirs(new Set())
+        }
         return
       }
 
@@ -414,26 +440,46 @@ export function FileTree() {
           localStorage.getItem(`markedit-expanded-dirs:${keyRoot}`)
           ?? localStorage.getItem(`markedit-expanded-dirs:${root}`)
         const raw: string[] = saved ? JSON.parse(saved) as string[] : []
-        // Normalize persisted keys to pathKey form
+        // Merge: keep current expansion + localStorage (do not wipe reveal state)
         const nextExpanded = new Set(raw.map(pathKey))
-        const nextEntries = await window.electronAPI.listDir(root)
+        for (const p of expandedDirsRef.current) nextExpanded.add(pathKey(p))
+
+        const nextEntries = await api.listDir(root)
         if (cancelled) return
 
-        setChildrenMap(prev => {
-          const next: Record<string, FileEntry[]> = {}
-          const rootN = pathKey(root)
-          for (const [k, v] of Object.entries(prev)) {
-            const nk = pathKey(k)
-            if (nk === rootN || nk.startsWith(rootN + '/')) next[nk] = v
+        // 刷新/切换根目录：清理旧 childrenMap 缓存，仅并发重载当前展开的可见子目录
+        const nextMap: Record<string, FileEntry[]> = {}
+        let level = nextEntries.filter(
+          e => e.isDirectory && nextExpanded.has(pathKey(e.path)),
+        )
+        while (level.length > 0) {
+          const batch = await Promise.all(
+            level.map(async (dir) => {
+              try {
+                return [pathKey(dir.path), await api.listDir(dir.path)] as const
+              } catch {
+                return [pathKey(dir.path), [] as FileEntry[]] as const
+              }
+            }),
+          )
+          if (cancelled) return
+          const nextLevel: FileEntry[] = []
+          for (const [key, kids] of batch) {
+            nextMap[key] = kids
+            for (const child of kids) {
+              if (child.isDirectory && nextExpanded.has(pathKey(child.path))) {
+                nextLevel.push(child)
+              }
+            }
           }
-          return next
-        })
-        // Merge: keep current expansion + localStorage (do not wipe reveal state)
-        setExpandedDirs(prev => {
-          const next = new Set(nextExpanded)
-          for (const p of prev) next.add(pathKey(p))
-          return next
-        })
+          level = nextLevel
+        }
+        if (cancelled) return
+
+        childrenMapRef.current = nextMap
+        setChildrenMap(nextMap)
+        setLoadingDirs(new Set())
+        setExpandedDirs(nextExpanded)
         setEntries(nextEntries)
       } catch (error) {
         if (cancelled) return
@@ -724,16 +770,45 @@ export function FileTree() {
   }, [])
 
   const handleDelete = useCallback(async (entry: FileEntry) => {
-    if (!window.electronAPI) return
+    const api = window.electronAPI
+    if (!api) return
     setCtxMenu(null)
     const confirmed = window.confirm(t(entry.isDirectory ? 'confirm.deleteFolder' : 'confirm.deleteFile', { name: entry.name }))
     if (!confirmed) return
+
+    const matchesEntry = (tabPath: string) => isPathUnderEntry(tabPath, entry.path, entry.isDirectory, api.platform)
+    const affectedTabs = useWorkspaceStore.getState().openTabs.filter(tab => matchesEntry(tab.path))
+
+    // 删除前确认/保存下属脏标签；用户取消则中止删除
+    for (const tab of affectedTabs) {
+      if (!tab.isDirty) continue
+      const message = t('confirm.unsavedMessage', { name: tab.name })
+      const title = t('confirm.unsavedTitle')
+      const action = await api.confirmUnsaved(message, title)
+      if (action === 'cancel') return
+      if (action === 'save') {
+        const saved = await saveTab(tab)
+        if (!saved) return
+      }
+    }
+
     try {
-      const ok = entry.isDirectory ? await window.electronAPI.deleteDir(entry.path) : await window.electronAPI.deleteFile(entry.path)
+      const ok = entry.isDirectory ? await api.deleteDir(entry.path) : await api.deleteFile(entry.path)
       if (!ok) throw new Error(entry.path)
       const store = useWorkspaceStore.getState()
-      const isOpen = store.openTabs.some(tab => pathKeyEq(tab.path, entry.path))
-      if (isOpen) store.closeTab(entry.path)
+      for (const tab of store.openTabs) {
+        if (matchesEntry(tab.path)) store.closeTab(tab.path)
+      }
+      if (entry.isDirectory) {
+        const entryKey = pathKey(entry.path)
+        setExpandedDirs(prev => {
+          const next = new Set(prev)
+          for (const k of next) {
+            if (k === entryKey || k.startsWith(entryKey + '/')) next.delete(k)
+          }
+          return next
+        })
+      }
       store.triggerRefresh()
       showToast({ type: 'success', message: t(entry.isDirectory ? 'toast.folderDeleted' : 'toast.fileDeleted'), detail: entry.path })
     } catch (error) {

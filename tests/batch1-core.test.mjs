@@ -827,9 +827,12 @@ test('image IPC rejects symlinked assets directory before creating any directory
 
   const writeA = await ipcHandlers
     .get('image:writeBase64')(trustedEvent(), workspaceA, dataUrl, 'a.png');
-  assert.deepEqual(writeA, { success: false, reason: 'forbidden' });
+  assert.equal(writeA.success, false);
+  assert.equal(writeA.reason, 'forbidden');
+  assert.equal(writeA.relativePath, '');
   const copyA = await ipcHandlers.get('image:copy')(trustedEvent(), sourceA, workspaceA);
-  assert.deepEqual(copyA, { success: false, reason: 'forbidden' });
+  assert.equal(copyA.success, false);
+  assert.equal(copyA.reason, 'forbidden');
   assert.equal(fs.existsSync(path.join(outside, 'images')), false);
   assert.equal(fs.existsSync(path.join(outside, 'images', 'thumb')), false);
 
@@ -840,7 +843,8 @@ test('image IPC rejects symlinked assets directory before creating any directory
   fs.symlinkSync(outside, path.join(workspaceB, 'assets', 'images'), 'dir');
   const writeB = await ipcHandlers
     .get('image:writeBase64')(trustedEvent(), workspaceB, dataUrl, 'b.png');
-  assert.deepEqual(writeB, { success: false, reason: 'forbidden' });
+  assert.equal(writeB.success, false);
+  assert.equal(writeB.reason, 'forbidden');
   assert.equal(fs.existsSync(path.join(outside, 'images')), false);
   assert.equal(fs.existsSync(path.join(outside, 'images', 'thumb')), false);
 });

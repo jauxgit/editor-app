@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useToastStore, type ToastType } from '../../stores/toastStore'
+import { useUpdateStore } from '../../stores/updateStore'
 
 const toastAccent: Record<ToastType, string> = {
   success: '#3d9a5f',
@@ -72,11 +73,43 @@ function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type:
 export function ToastContainer() {
   const toasts = useToastStore((state) => state.toasts)
   const dismissToast = useToastStore((state) => state.dismissToast)
+  const updateShowPrompt = useUpdateStore((state) => state.showPrompt)
+  const updateStatus = useUpdateStore((state) => state.status)
+  const hasVisibleUpdate =
+    updateShowPrompt &&
+    updateStatus !== 'idle' &&
+    updateStatus !== 'latest' &&
+    updateStatus !== 'checking'
+  const [updateHeight, setUpdateHeight] = useState(0)
+
+  useEffect(() => {
+    if (!hasVisibleUpdate) return
+
+    const measure = () => {
+      const el = document.querySelector<HTMLElement>('[data-update-toast]')
+      setUpdateHeight(el ? el.offsetHeight : 0)
+    }
+
+    const raf = requestAnimationFrame(measure)
+    const target = document.querySelector<HTMLElement>('[data-update-toast]')
+    const ro = target && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    if (target) ro?.observe(target)
+
+    return () => {
+      cancelAnimationFrame(raf)
+      ro?.disconnect()
+    }
+  }, [hasVisibleUpdate, updateStatus])
 
   if (toasts.length === 0) return null
 
+  const bottomOffset = hasVisibleUpdate ? 40 + (updateHeight || 112) + 10 : 40
+
   return (
-    <div className="fixed right-4 bottom-10 z-[70] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 pointer-events-none">
+    <div
+      className="fixed right-4 z-[70] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 pointer-events-none transition-[bottom] duration-200"
+      style={{ bottom: `${bottomOffset}px` }}
+    >
       {toasts.map((toast) => (
         <ToastItem
           key={toast.id}

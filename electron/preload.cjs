@@ -72,13 +72,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ===== 事件监听 =====
   onFileOpened: (callback) => {
-    ipcRenderer.on('file:opened', (_e, data) => callback(data))
+    const listener = (_e, data) => callback(data)
+    ipcRenderer.on('file:opened', listener)
+    return () => ipcRenderer.removeListener('file:opened', listener)
   },
   onFolderOpened: (callback) => {
-    ipcRenderer.on('folder:opened', (_e, data) => callback(data))
+    const listener = (_e, data) => callback(data)
+    ipcRenderer.on('folder:opened', listener)
+    return () => ipcRenderer.removeListener('folder:opened', listener)
   },
   onMenuSave: (callback) => {
-    ipcRenderer.on('menu:save', () => callback())
+    const listener = () => callback()
+    ipcRenderer.on('menu:save', listener)
+    return () => ipcRenderer.removeListener('menu:save', listener)
   },
   onBeforeClose: (callback) => {
     beforeCloseHandler = callback
@@ -98,7 +104,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ===== 下载 / 更新 =====
   startDownload: (url, filename) => ipcRenderer.invoke('download:start', { url, filename }),
   onDownloadProgress: (callback) => {
-    ipcRenderer.on('download:progress', (_e, data) => callback(data))
+    const listener = (_e, data) => callback(data)
+    ipcRenderer.on('download:progress', listener)
+    return () => ipcRenderer.removeListener('download:progress', listener)
   },
   installAndRestart: (installerPath) =>
     ipcRenderer.invoke('update:installAndRestart', installerPath),

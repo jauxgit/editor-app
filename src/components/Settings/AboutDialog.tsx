@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../../lib/i18n';
 import { APP_VERSION, GITHUB_RELEASES, GITHUB_URL } from '../../lib/update';
 import { useUpdateStore } from '../../stores/updateStore';
@@ -11,9 +11,26 @@ interface Props {
 // Re-export for any accidental external imports (keep name stable)
 const GITHUB_REPO_URL = GITHUB_URL || 'https://github.com/jauxgit/editor-app';
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.getClientRects().length > 0 && el.getAttribute('aria-disabled') !== 'true',
+  );
+}
+
 export function AboutDialog({ isOpen, onClose }: Props) {
   const t = useT();
   const [visible, setVisible] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const status = useUpdateStore((s) => s.status);
   const latestVersion = useUpdateStore((s) => s.latestVersion);
@@ -37,12 +54,49 @@ export function AboutDialog({ isOpen, onClose }: Props) {
 
   useEffect(() => {
     if (!isOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const raf = requestAnimationFrame(() => {
+      const focusables = getFocusableElements(dialogRef.current);
+      (focusables[0] ?? dialogRef.current)?.focus();
+    });
+
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusableElements(dialogRef.current);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !dialogRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', handler);
+      const prev = previousFocusRef.current;
+      if (prev && prev.isConnected) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -204,6 +258,11 @@ export function AboutDialog({ isOpen, onClose }: Props) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="about-dialog-title"
+        tabIndex={-1}
         className="w-full max-w-sm rounded-2xl border overflow-hidden transition-all duration-200"
         style={{
           background: 'var(--bg-elevated)',
@@ -230,7 +289,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
             </svg>
           </div>
 
-          <h1 className="text-lg font-semibold tracking-tight">MarkEdit · 码记</h1>
+          <h1 id="about-dialog-title" className="text-lg font-semibold tracking-tight">MarkEdit · 码记</h1>
 
           <span className="text-xs mt-0.5" style={{ color: 'var(--text-dim)' }}>
             v{APP_VERSION}

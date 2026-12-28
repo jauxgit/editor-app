@@ -20,7 +20,10 @@ export function UpdateToast() {
     status === 'error' ? '#ef4444' : status === 'ready' ? '#22c55e' : 'var(--accent)'
 
   return (
-    <div className="fixed right-4 bottom-10 z-[71] w-[min(360px,calc(100vw-2rem))] pointer-events-none">
+    <div
+      data-update-toast
+      className="fixed right-4 bottom-10 z-[71] w-[min(360px,calc(100vw-2rem))] pointer-events-none"
+    >
       <div
         className="pointer-events-auto rounded-lg border px-3.5 py-3 shadow-xl transition-all"
         style={{

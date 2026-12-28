@@ -45,16 +45,20 @@ export interface ElectronAPI {
     relativePath: string
     thumbnailPath: string | null
     filename: string
+    path?: string
+    reason?: string
   }>
   writeBase64Image: (workspaceRoot: string, base64Data: string, filename: string) => Promise<{
     success: boolean
     relativePath: string
     thumbnailPath: string | null
     filename: string
+    path?: string
+    reason?: string
   }>
-  onFileOpened: (cb: (data: { path: string; content: string }) => void) => void
-  onFolderOpened: (cb: (data: { path: string }) => void) => void
-  onMenuSave: (cb: () => void) => void
+  onFileOpened: (cb: (data: { path: string; content: string }) => void) => () => void
+  onFolderOpened: (cb: (data: { path: string }) => void) => () => void
+  onMenuSave: (cb: () => void) => () => void
   /** 窗口关闭前回调；返回 false 取消关闭（用于逐标签确认未保存内容） */
   onBeforeClose: (cb: () => boolean | Promise<boolean>) => void
   getAppPath: () => Promise<string>
@@ -64,7 +68,7 @@ export interface ElectronAPI {
   scanPlugins: () => Promise<PluginManifest[]>
   // 下载更新
   startDownload: (url: string, filename?: string) => Promise<{ success: boolean; filePath?: string; reason?: string }>
-  onDownloadProgress: (callback: (data: { received: number; total: number; percent: number; done?: boolean; filePath?: string }) => void) => void
+  onDownloadProgress: (callback: (data: { received: number; total: number; percent: number; done?: boolean; filePath?: string }) => void) => () => void
   /** 静默安装已下载的安装包并退出当前进程，安装完成后自动重启 */
   installAndRestart: (installerPath: string) => Promise<{ success: boolean; reason?: string }>
   // 全局搜索
