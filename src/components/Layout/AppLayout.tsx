@@ -779,7 +779,7 @@ const wordCount = useMemo(() => {
                 e.currentTarget.style.background = 'transparent';
                 e.currentTarget.style.color = 'var(--text-secondary)';
               }}
-              title={`${themeDef.name} — click to cycle`}
+              title={t('toolbar.themeCycleTooltip', { name: t(`editorTheme.${themeDef.id}`) })}
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke={themeDef.iconColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
                 <path d={themeDef.iconPath} />

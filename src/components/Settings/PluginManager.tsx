@@ -24,23 +24,34 @@ export function PluginManager({ isOpen, onClose }: Props) {
   const disabledPlugins = useEditorStore((s) => s.disabledPlugins);
   const togglePlugin = useEditorStore((s) => s.togglePlugin);
   const [refreshing, setRefreshing] = useState(false);
+  const [rendered, setRendered] = useState(isOpen);
   const [visible, setVisible] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
 
+  if (isOpen && !rendered) {
+    setRendered(true);
+  }
+
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  // 开启动画
+  // 进退场动画：关闭时延后 200ms 卸载 DOM
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => setVisible(true));
-    } else {
-      setVisible(false);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
     }
-  }, [isOpen]);
+    if (!rendered) return;
+    const raf = requestAnimationFrame(() => setVisible(false));
+    const timer = window.setTimeout(() => setRendered(false), 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, rendered]);
 
   // ESC 关闭 + Tab 焦点陷阱 + 关闭后恢复触发点焦点
   useEffect(() => {
@@ -114,13 +125,14 @@ export function PluginManager({ isOpen, onClose }: Props) {
     window.electronAPI?.openPluginDir();
   };
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center transition-all duration-200"
       style={{
         background: visible ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0)',
+        pointerEvents: isOpen ? 'auto' : 'none',
         // backdropFilter: visible ? 'blur(6px)' : 'blur(0px)',
       }}
       onClick={onClose}

@@ -80,11 +80,50 @@ if (!gotTheLock) {
   });
 }
 
+/**
+ * 从命令行参数中提取用户希望打开的文件/文件夹。
+ * - 打包：argv = [exe, ...args]
+ * - 开发：argv = [electronBin, <入口>, ...args]，入口可能是 `.`、`./`、
+ *   `electron/main.js` 或 app.getAppPath()，必须跳过
+ * 空值、executable 路径与所有 `-` / `--` 开头的 CLI 标志一律忽略。
+ */
+function extractExternalArgs(argv, isPackaged, execPath, appPath) {
+  if (!Array.isArray(argv)) return [];
+  const normalize = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const exec = typeof execPath === 'string' ? execPath : '';
+  const execNorm = exec ? normalize(exec) : '';
+  const appNorm = typeof appPath === 'string' && appPath ? normalize(appPath) : '';
+  const appEntryNorm = appNorm ? `${appNorm}/electron/main.js` : '';
+  const result = [];
+  let afterDoubleDash = false;
+  let skippedDevEntry = false;
+  for (const arg of argv.slice(1)) {
+    if (typeof arg !== 'string' || !arg.trim()) continue;
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) continue;
+    if (!afterDoubleDash && exec && (arg === exec || normalize(arg) === execNorm)) continue;
+    if (!isPackaged && !afterDoubleDash && !skippedDevEntry) {
+      const argNorm = normalize(arg);
+      const isDevEntry =
+        argNorm === '.' ||
+        argNorm === 'electron/main.js' ||
+        argNorm === './electron/main.js' ||
+        (appNorm && (argNorm === appNorm || argNorm === appEntryNorm));
+      if (isDevEntry) {
+        skippedDevEntry = true;
+        continue;
+      }
+    }
+    result.push(arg);
+  }
+  return result;
+}
+
 function processExternalArgs(argv, win) {
-  // argv: [exe, ...] or [electron, main.js, ...]
-  // Skip the executable path(s) — find args that look like file paths
-  for (const arg of argv) {
-    if (!arg || arg === process.execPath) continue;
+  for (const arg of extractExternalArgs(argv, app.isPackaged, process.execPath, app.getAppPath())) {
     if (!existsSync(arg)) continue;
     try {
       const stat = statSync(arg);
@@ -622,9 +661,8 @@ function createWindow() {
 // 获取启动参数（用于双击打开文件/文件夹）
 ipcMain.handle('app:getStartupArgs', (event) => {
   assertTrustedSender(event);
-  // 跳过 process.execPath，只返回文件/文件夹路径
-  return process.argv
-    .filter((arg) => arg && arg !== process.execPath)
+  // 过滤 executable、CLI 标志与开发入口，只返回文件/文件夹路径
+  return extractExternalArgs(process.argv, app.isPackaged, process.execPath, app.getAppPath())
     .map((arg) => {
       try {
         const stat = statSync(arg);
@@ -1662,6 +1700,7 @@ app.on('window-all-closed', () => {
 export {
   buildUniqueImageFilename,
   detectImageExtension,
+  extractExternalArgs,
   getImageExtension,
   isAllowedDownloadUrl,
   isAllowedReleaseRedirectUrl,

@@ -11,6 +11,7 @@ import type { Plugin } from 'unified';
 import { getFont } from '../../lib/editorFonts';
 import { applyHighlightTheme } from '../../lib/highlightThemes';
 import { rehypeLocalImages, renderMarkdownWithPlugins } from '../../lib/markdown';
+import { rehypeCodeLabels } from '../../lib/rehype-code-labels';
 import { usePlugins } from '../../lib/pluginRegistry';
 import { useEditorStore } from '../../stores/editorStore';
 
@@ -62,6 +63,7 @@ export function MarkdownPreview({
   scrollToRatioRef,
 }: Props) {
   const registry = usePlugins();
+  const language = useEditorStore((s) => s.language);
 
   const electronEnabled = typeof window !== 'undefined' && Boolean(window.electronAPI);
   const rehypePlugins = useMemo(() => {
@@ -69,9 +71,18 @@ export function MarkdownPreview({
     if (electronEnabled) {
       plugins.push([rehypeLocalImages, { docPath, workspaceRoot, enabled: true }]);
     }
-    plugins.push(...registry.getRehypePlugins());
+    for (const [plugin, opts] of registry.getRehypePlugins()) {
+      if (plugin === (rehypeCodeLabels as unknown as Plugin)) {
+        plugins.push([
+          plugin,
+          { ...(typeof opts === 'object' && opts ? opts : {}), lang: language },
+        ]);
+      } else {
+        plugins.push([plugin, opts]);
+      }
+    }
     return plugins;
-  }, [docPath, workspaceRoot, electronEnabled, registry.version]);
+  }, [docPath, workspaceRoot, electronEnabled, registry.version, language]);
 
   const html = useMemo(
     () =>

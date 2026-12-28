@@ -172,7 +172,7 @@ export function UpdateToast() {
             style={{ color: 'var(--text-dim)' }}
             onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-            aria-label="Dismiss"
+            aria-label={t('toast.dismiss')}
           >
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
               <line x1="2" y1="2" x2="8" y2="8" />

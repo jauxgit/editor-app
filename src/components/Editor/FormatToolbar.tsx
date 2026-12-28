@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
+import { formatShortcut, useT } from '../../lib/i18n'
 
 interface Props {
   view: EditorView
@@ -14,7 +15,8 @@ type FormatAction = (view: EditorView) => void
 
 interface FormatButton {
   label: string
-  title: string
+  titleKey: string
+  shortcut?: string
   action: FormatAction
 }
 
@@ -89,16 +91,16 @@ function applyLinkMarkdown(view: EditorView, rawUrl: string) {
 }
 
 const buttons: FormatButton[] = [
-  { label: 'B', title: 'Bold (Ctrl+B)', action: (v) => wrapSelection(v, '**', '**') },
-  { label: 'I', title: 'Italic (Ctrl+I)', action: (v) => wrapSelection(v, '*', '*') },
-  { label: '`', title: 'Inline Code', action: (v) => wrapSelection(v, '`', '`') },
-  { label: '🔗', title: 'Link', action: () => {} },
-  { label: '#', title: 'Heading (cycle)', action: insertHeading },
-  { label: '•', title: 'Unordered List', action: (v) => prefixLines(v, '- ') },
-  { label: '1.', title: 'Ordered List', action: (v) => prefixLines(v, '1. ') },
-  { label: '☐', title: 'Task List', action: (v) => prefixLines(v, '- [ ] ') },
-  { label: '❝', title: 'Blockquote', action: (v) => prefixLines(v, '> ') },
-  { label: '—', title: 'Horizontal Rule', action: (v) => {
+  { label: 'B', titleKey: 'format.bold', shortcut: 'Mod+B', action: (v) => wrapSelection(v, '**', '**') },
+  { label: 'I', titleKey: 'format.italic', shortcut: 'Mod+I', action: (v) => wrapSelection(v, '*', '*') },
+  { label: '`', titleKey: 'format.inlineCode', action: (v) => wrapSelection(v, '`', '`') },
+  { label: '🔗', titleKey: 'format.link', action: () => {} },
+  { label: '#', titleKey: 'format.heading', action: insertHeading },
+  { label: '•', titleKey: 'format.unorderedList', action: (v) => prefixLines(v, '- ') },
+  { label: '1.', titleKey: 'format.orderedList', action: (v) => prefixLines(v, '1. ') },
+  { label: '☐', titleKey: 'format.taskList', action: (v) => prefixLines(v, '- [ ] ') },
+  { label: '❝', titleKey: 'format.blockquote', action: (v) => prefixLines(v, '> ') },
+  { label: '—', titleKey: 'format.hr', action: (v) => {
     const { from } = v.state.selection.main
     v.dispatch({
       changes: { from, insert: '\n---\n' },
@@ -109,6 +111,7 @@ const buttons: FormatButton[] = [
 ]
 
 export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
+  const t = useT()
   const ref = useRef<HTMLDivElement>(null)
   const linkInputRef = useRef<HTMLInputElement>(null)
   const [visible, setVisible] = useState(false)
@@ -220,8 +223,8 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
                 cancelLink()
               }
             }}
-            placeholder="https://"
-            aria-label="Link URL"
+            placeholder={t('format.linkPlaceholder')}
+            aria-label={t('format.linkAriaLabel')}
             className="w-52 px-2 py-1 rounded-md text-xs outline-none border"
             style={{
               background: 'var(--bg-base)',
@@ -232,8 +235,8 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
           <button
             type="button"
             onClick={confirmLink}
-            title="Confirm"
-            aria-label="Confirm link"
+            title={t('format.confirmLink')}
+            aria-label={t('format.confirmLink')}
             className="flex items-center justify-center w-6 h-6 rounded-md text-xs font-medium transition-colors"
             style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
           >
@@ -242,8 +245,8 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
           <button
             type="button"
             onClick={cancelLink}
-            title="Cancel"
-            aria-label="Cancel link"
+            title={t('format.cancelLink')}
+            aria-label={t('format.cancelLink')}
             className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors"
             style={{ color: 'var(--text-secondary)' }}
             onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)' }}
@@ -253,35 +256,41 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
           </button>
         </div>
       ) : (
-        buttons.map((btn) => (
-          <button
-            key={btn.label}
-            type="button"
-            title={btn.title}
-            onMouseDown={(e) => {
-              e.preventDefault()
-              if (btn.label === '🔗') {
-                setLinkUrl('https://')
-                setLinkMode(true)
-              } else {
-                btn.action(view)
-                onClose()
-              }
-            }}
-            className="flex items-center justify-center w-7 h-7 rounded-md text-xs font-medium transition-colors duration-75"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'var(--accent)';
-              e.currentTarget.style.color = 'var(--accent-contrast)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'transparent';
-              e.currentTarget.style.color = 'var(--text-secondary)';
-            }}
-          >
-            {btn.label}
-          </button>
-        ))
+        buttons.map((btn) => {
+          const btnTitle = btn.shortcut
+            ? t(btn.titleKey, { shortcut: formatShortcut(btn.shortcut) })
+            : t(btn.titleKey)
+          return (
+            <button
+              key={btn.label}
+              type="button"
+              title={btnTitle}
+              aria-label={btnTitle}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                if (btn.label === '🔗') {
+                  setLinkUrl('https://')
+                  setLinkMode(true)
+                } else {
+                  btn.action(view)
+                  onClose()
+                }
+              }}
+              className="flex items-center justify-center w-7 h-7 rounded-md text-xs font-medium transition-colors duration-75"
+              style={{ color: 'var(--text-secondary)' }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = 'var(--accent)';
+                e.currentTarget.style.color = 'var(--accent-contrast)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = 'transparent';
+                e.currentTarget.style.color = 'var(--text-secondary)';
+              }}
+            >
+              {btn.label}
+            </button>
+          )
+        })
       )}
     </div>
   )

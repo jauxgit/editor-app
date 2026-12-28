@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useT } from '../../lib/i18n'
 import { useToastStore, type ToastType } from '../../stores/toastStore'
 import { useUpdateStore } from '../../stores/updateStore'
 
@@ -17,6 +18,7 @@ const toastIcon: Record<ToastType, string> = {
 }
 
 function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type: ToastType; message: string; detail?: string; onDismiss: (id: string) => void }) {
+  const t = useT()
   const [enter, setEnter] = useState(false)
   useEffect(() => {
     const raf = requestAnimationFrame(() => setEnter(true))
@@ -58,7 +60,7 @@ function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type:
           style={{ color: 'var(--text-dim)' }}
           onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
           onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-          aria-label="Dismiss notification"
+          aria-label={t('toast.dismiss')}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
             <line x1="2" y1="2" x2="8" y2="8" />

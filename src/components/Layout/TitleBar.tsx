@@ -2,7 +2,7 @@ import { redo, undo } from '@codemirror/commands';
 import { openSearchPanel } from '@codemirror/search';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getActiveEditorView } from '../../lib/commands';
-import { useT } from '../../lib/i18n';
+import { formatShortcut, useT } from '../../lib/i18n';
 import {
   closeActiveTab,
   createNewDocument,
@@ -309,7 +309,7 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
           className="text-[13px] font-semibold tracking-tight"
           style={{ color: 'var(--text-primary)' }}
         >
-          码记
+          {t('brand.name')}
         </span>
       </div>
 
@@ -321,13 +321,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
           return (
             <div key={menu.id} className="relative" style={{ WebkitAppRegion: 'no-drag' }}>
               <button
+                type="button"
+                data-open={isOpen ? 'true' : undefined}
                 onClick={() => handleMenuClick(menu.id)}
                 onMouseEnter={() => handleMenuHover(menu.id)}
-                className="px-2.5 py-1 rounded-md transition-all duration-100 text-xs whitespace-nowrap"
-                style={{
-                  color: isOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  background: isOpen ? 'var(--bg-hover)' : 'transparent',
-                }}
+                className="titlebar-menu-trigger px-2.5 py-1 rounded-md transition-all duration-100 text-xs whitespace-nowrap"
               >
                 {menu.label}
               </button>
@@ -356,33 +354,20 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
                     ) : (
                       <button
                         key={item.id}
+                        type="button"
                         onClick={() => handleItemClick(item)}
-                        className="w-full flex items-center justify-between px-3 py-1.5 mx-0 text-left text-xs rounded-md transition-colors duration-75"
-                        style={{ color: 'var(--text-primary)' }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = 'var(--accent)';
-                          e.currentTarget.style.color = 'var(--accent-contrast)';
-                          const sc = e.currentTarget.querySelector('[data-sc]') as HTMLElement | null;
-                          if (sc) sc.style.color = 'var(--accent-contrast)';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = 'transparent';
-                          e.currentTarget.style.color = 'var(--text-primary)';
-                          const sc = e.currentTarget.querySelector('[data-sc]') as HTMLElement | null;
-                          if (sc) sc.style.color = 'var(--text-dim)';
-                        }}
+                        className="titlebar-dropdown-item w-full flex items-center justify-between px-3 py-1.5 mx-0 text-left text-xs rounded-md transition-colors duration-75"
                       >
                         <span>{item.label}</span>
                         {item.shortcut && (
                           <span
                             data-sc
                             style={{
-                              color: 'var(--text-dim)',
                               fontSize: '11px',
                               marginLeft: '24px',
                             }}
                           >
-                            {item.shortcut}
+                            {formatShortcut(item.shortcut)}
                           </span>
                         )}
                       </button>
@@ -405,11 +390,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
           style={{ WebkitAppRegion: 'no-drag' }}
         >
           <button
+            type="button"
+            title={t('window.minimize')}
+            aria-label={t('window.minimize')}
             onClick={handleMinimize}
-            className="flex items-center justify-center w-[46px] h-full transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+            className="titlebar-win-btn flex items-center justify-center w-[46px] h-full transition-colors"
           >
             <svg
               width="10"
@@ -423,11 +408,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
             </svg>
           </button>
           <button
+            type="button"
+            title={isMaximized ? t('window.restore') : t('window.maximize')}
+            aria-label={isMaximized ? t('window.restore') : t('window.maximize')}
             onClick={handleMaximize}
-            className="flex items-center justify-center w-[46px] h-full transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+            className="titlebar-win-btn flex items-center justify-center w-[46px] h-full transition-colors"
           >
             {isMaximized ? (
               <svg
@@ -455,17 +440,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
             )}
           </button>
           <button
+            type="button"
+            title={t('window.close')}
+            aria-label={t('window.close')}
             onClick={handleClose}
-            className="flex items-center justify-center w-[46px] h-full transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = '#e05050';
-              e.currentTarget.style.color = '#ffffff';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'transparent';
-              e.currentTarget.style.color = 'var(--text-secondary)';
-            }}
+            className="titlebar-win-btn titlebar-win-close flex items-center justify-center w-[46px] h-full transition-colors"
           >
             <svg
               width="10"

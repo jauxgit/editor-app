@@ -138,7 +138,7 @@ npm run dist
 release/
 ├── win-unpacked/
 │   └── MarkEdit · 码记.exe            # 免安装（绿色）可执行文件
-└── MarkEdit · 码记 Setup 1.6.0.exe    # NSIS 安装程序
+└── MarkEdit · 码记 Setup 1.7.0.exe    # NSIS 安装程序
 ```
 
 ---
@@ -151,7 +151,7 @@ release/
 - **Preload 使用 CommonJS** — `electron/preload.cjs` 使用 `require`，避免 ESM 在 sandbox 环境中不稳定
 - **Windows 自绘标题栏** — `frame: false` + `roundedCorners: true`，由 React 组件自绘控制按钮
 - **Zustand persist** — `partialize` 持久化主题、语言等用户设置，`viewMode` 不持久化（默认源码模式）
-- **滚动同步** — 使用 `requestAnimationFrame` 轮询而非 `scroll` 事件监听，避免 StrictMode 下 DOM 重建导致的事件丢失
+- **滚动同步** — 基于 `scroll` 事件 + 防回环锁与 ref 回调实现编辑区 ↔ 预览区低开销双向同步
 - **插件系统** — `PluginRegistry` 单例模式，与 `CommandRegistry` 一致的全局单例
 
 ---

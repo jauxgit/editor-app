@@ -23,10 +23,15 @@ function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
 
 export function AboutDialog({ isOpen, onClose }: Props) {
   const t = useT();
+  const [rendered, setRendered] = useState(isOpen);
   const [visible, setVisible] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+
+  if (isOpen && !rendered) {
+    setRendered(true);
+  }
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -43,14 +48,20 @@ export function AboutDialog({ isOpen, onClose }: Props) {
     void checkForUpdates({ silent: false });
   }, [checkForUpdates]);
 
-  // 弹窗打开时重置可见动画（不重置更新状态，避免打断后台下载）
+  // 进退场动画：关闭时延后 200ms 卸载 DOM（不重置更新状态，避免打断后台下载）
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => setVisible(true));
-    } else {
-      setVisible(false);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
     }
-  }, [isOpen]);
+    if (!rendered) return;
+    const raf = requestAnimationFrame(() => setVisible(false));
+    const timer = window.setTimeout(() => setRendered(false), 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, rendered]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,7 +109,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
     };
   }, [isOpen]);
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
   const renderUpdateButton = () => {
     const btnClass = 'w-full py-2 rounded-lg text-sm font-medium transition-colors';
@@ -254,6 +265,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
       className="fixed inset-0 z-50 flex items-center justify-center transition-all duration-200"
       style={{
         background: visible ? 'rgba(10,8,5,0.5)' : 'rgba(10,8,5,0)',
+        pointerEvents: isOpen ? 'auto' : 'none',
       }}
       onClick={onClose}
     >

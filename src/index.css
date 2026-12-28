@@ -35,6 +35,9 @@
   --statusbar-height: 28px;
   --toolbar-height: 40px;
 
+  --font-ui: 'Sora', 'Noto Sans SC', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'WenQuanYi Micro Hei', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Noto Sans Mono CJK SC', 'Consolas', monospace;
+
   --bg-app: #e6dfd2;
   --bg-base: #efeadd;
   --bg-surface: #f5f1e7;
@@ -355,6 +358,46 @@ html::before {
    Drag overlay
    ============================================================ */
 .drag-over-overlay { background: var(--accent-muted); }
+
+.titlebar-menu-trigger {
+  color: var(--text-secondary);
+  background: transparent;
+}
+.titlebar-menu-trigger:hover,
+.titlebar-menu-trigger:focus-visible,
+.titlebar-menu-trigger[data-open='true'] {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.titlebar-dropdown-item {
+  color: var(--text-primary);
+  background: transparent;
+}
+.titlebar-dropdown-item [data-sc] {
+  color: var(--text-dim);
+}
+.titlebar-dropdown-item:hover,
+.titlebar-dropdown-item:focus-visible {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.titlebar-dropdown-item:hover [data-sc],
+.titlebar-dropdown-item:focus-visible [data-sc] {
+  color: var(--accent-contrast);
+}
+.titlebar-win-btn {
+  color: var(--text-secondary);
+  background: transparent;
+}
+.titlebar-win-btn:hover,
+.titlebar-win-btn:focus-visible {
+  background: var(--bg-hover);
+}
+.titlebar-win-close:hover,
+.titlebar-win-close:focus-visible {
+  background: #e05050;
+  color: #ffffff;
+}
 
 /* ============================================================
    Tab switch animation

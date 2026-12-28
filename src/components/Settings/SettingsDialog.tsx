@@ -24,11 +24,16 @@ function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
 
 export function SettingsDialog({ isOpen, onClose }: Props) {
   const t = useT();
+  const [rendered, setRendered] = useState(isOpen);
   const [visible, setVisible] = useState(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>('editor');
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+
+  if (isOpen && !rendered) {
+    setRendered(true);
+  }
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -48,14 +53,20 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
   const autoSaveDelay = useEditorStore((s) => s.autoSaveDelay);
   const setAutoSaveDelay = useEditorStore((s) => s.setAutoSaveDelay);
 
-  // 开启动画
+  // 进退场动画：关闭时延后 200ms 卸载 DOM，快速重开自动取消旧定时器
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => setVisible(true));
-    } else {
-      setVisible(false);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
     }
-  }, [isOpen]);
+    if (!rendered) return;
+    const raf = requestAnimationFrame(() => setVisible(false));
+    const timer = window.setTimeout(() => setRendered(false), 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, rendered]);
 
   // 仅在弹窗打开时监听 ESC、限制 Tab 焦点陷阱并在关闭时恢复触发点焦点
   useEffect(() => {
@@ -104,7 +115,7 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
     };
   }, [isOpen]);
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
 
   return (
@@ -112,6 +123,7 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
       className="fixed inset-0 z-50 flex items-center justify-center transition-all duration-200"
       style={{
         background: visible ? 'rgba(10,8,5,0.5)' : 'rgba(10,8,5,0)',
+        pointerEvents: isOpen ? 'auto' : 'none',
       }}
       onClick={onClose}
     >
@@ -336,7 +348,7 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
                       >
                         <path d={th.iconPath} />
                       </svg>
-                      <span className="truncate">{th.name}</span>
+                      <span className="truncate">{t(`editorTheme.${th.id}`)}</span>
                     </button>
                   ))}
                 </div>

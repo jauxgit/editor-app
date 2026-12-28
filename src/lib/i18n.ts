@@ -66,13 +66,41 @@ const messages: Record<Lang, Record<string, string>> = {
 
     // Empty state
     'empty.title': 'Open a file to start',
-    'empty.hint': 'Cmd+O Open File  |  Cmd+Shift+O Open Folder',
+    'empty.hint': 'Mod+O Open File  |  Mod+Shift+O Open Folder',
+
+    // Brand & Window
+    'brand.name': 'MarkEdit',
+    'window.minimize': 'Minimize',
+    'window.maximize': 'Maximize',
+    'window.restore': 'Restore',
+    'window.close': 'Close',
+    'toolbar.themeCycleTooltip': '{name} — click to cycle',
+    'cmdPalette.clearSearch': 'Clear search',
+    'toast.dismiss': 'Dismiss notification',
+    'code.copy': 'Copy code',
+
+    // Format Toolbar
+    'format.bold': 'Bold ({shortcut})',
+    'format.italic': 'Italic ({shortcut})',
+    'format.inlineCode': 'Inline Code',
+    'format.link': 'Link',
+    'format.heading': 'Heading (cycle)',
+    'format.unorderedList': 'Unordered List',
+    'format.orderedList': 'Ordered List',
+    'format.taskList': 'Task List',
+    'format.blockquote': 'Blockquote',
+    'format.hr': 'Horizontal Rule',
+    'format.linkPlaceholder': 'https://',
+    'format.linkAriaLabel': 'Link URL',
+    'format.confirmLink': 'Confirm',
+    'format.cancelLink': 'Cancel',
 
     // File tree
     'fileTree.title': 'Files',
     'fileTree.empty': 'Empty folder',
     'fileTree.hint': 'Open a folder to start',
     'fileTree.addFile': 'New File',
+    'fileTree.newFilePlaceholder': 'filename.md',
 
     // Sidebar tabs
     'sidebar.tabFiles': 'Files',
@@ -240,12 +268,40 @@ const messages: Record<Lang, Record<string, string>> = {
     'status.markdown': 'Markdown',
 
     'empty.title': '打开文件开始编辑',
-    'empty.hint': 'Cmd+O 打开文件  |  Cmd+Shift+O 打开文件夹',
+    'empty.hint': 'Mod+O 打开文件  |  Mod+Shift+O 打开文件夹',
+
+    // Brand & Window
+    'brand.name': '码记',
+    'window.minimize': '最小化',
+    'window.maximize': '最大化',
+    'window.restore': '还原',
+    'window.close': '关闭',
+    'toolbar.themeCycleTooltip': '{name} — 点击切换主题',
+    'cmdPalette.clearSearch': '清空搜索',
+    'toast.dismiss': '关闭通知',
+    'code.copy': '复制代码',
+
+    // Format Toolbar
+    'format.bold': '加粗 ({shortcut})',
+    'format.italic': '斜体 ({shortcut})',
+    'format.inlineCode': '行内代码',
+    'format.link': '链接',
+    'format.heading': '标题（循环级别）',
+    'format.unorderedList': '无序列表',
+    'format.orderedList': '有序列表',
+    'format.taskList': '任务列表',
+    'format.blockquote': '引用',
+    'format.hr': '分隔线',
+    'format.linkPlaceholder': 'https://',
+    'format.linkAriaLabel': '链接地址',
+    'format.confirmLink': '确定',
+    'format.cancelLink': '取消',
 
     'fileTree.title': '文件',
     'fileTree.empty': '空文件夹',
     'fileTree.hint': '打开文件夹开始',
     'fileTree.addFile': '新建文件',
+    'fileTree.newFilePlaceholder': '文件名.md',
 
     // Sidebar tabs
     'sidebar.tabFiles': '文件',
@@ -513,9 +569,28 @@ Object.assign(messages.zh, {
   'cmd.disabled.needMultipleTabs': '至少需要两个标签',
 })
 
+/** Detect macOS platform for shortcut display */
+export function isMacPlatform(platform?: string): boolean {
+  const p =
+    platform ??
+    (typeof window !== 'undefined' ? window.electronAPI?.platform : undefined) ??
+    (typeof navigator !== 'undefined' ? navigator.platform : '')
+  return /darwin|mac/i.test(p || '')
+}
+
+/** Format shortcut string (`Mod`/`Ctrl`/`Cmd`) for current platform */
+export function formatShortcut(shortcut: string, platform?: string): string {
+  if (!shortcut) return ''
+  const mac = isMacPlatform(platform)
+  return shortcut.replace(/\b(Mod|Cmd|Ctrl)\b/gi, mac ? 'Cmd' : 'Ctrl')
+}
+
 /** Direct lookup (for non-React contexts like Electron main process) */
 export function translate(lang: Lang, key: string, params?: Params): string {
   let text = messages[lang]?.[key] ?? key
+  if (key === 'empty.hint') {
+    text = formatShortcut(text)
+  }
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       text = text.replace(`{${k}}`, String(v))
@@ -528,7 +603,6 @@ export function translate(lang: Lang, key: string, params?: Params): string {
 export { messages }
 
 /** React hook: returns a t() function bound to the current language */
-import { useCallback } from 'react'
 import { useEditorStore } from '../stores/editorStore'
 
 export function useT() {

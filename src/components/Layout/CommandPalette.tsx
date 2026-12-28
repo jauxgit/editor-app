@@ -3,7 +3,7 @@ import { commands, type Command } from '../../lib/commands';
 import { editorFonts } from '../../lib/editorFonts';
 import { editorThemes } from '../../lib/editorThemes';
 import { highlightThemes } from '../../lib/highlightThemes';
-import { useT } from '../../lib/i18n';
+import { formatShortcut, useT } from '../../lib/i18n';
 import { usePlugins } from '../../lib/pluginRegistry';
 import { activateNextTab, closeActiveTab, createNewDocument, openFileFromDialog, openFolderFromDialog, saveActiveTab } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
@@ -27,6 +27,8 @@ function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
 export function CommandPalette({ isOpen, onClose }: Props) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
+  const [rendered, setRendered] = useState(isOpen);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   const [visible, setVisible] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -35,26 +37,40 @@ export function CommandPalette({ isOpen, onClose }: Props) {
   const onCloseRef = useRef(onClose);
   const t = useT();
 
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setRendered(true);
+      setQuery('');
+      setIndex(0);
+    }
+  }
+
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   const results: Command[] = commands.search(query);
 
+  // 进退场动画：关闭时延后 200ms 卸载 DOM，快速重开自动取消旧定时器
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => setVisible(true));
-    } else {
-      setVisible(false);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
     }
-  }, [isOpen]);
+    if (!rendered) return;
+    const raf = requestAnimationFrame(() => setVisible(false));
+    const timer = window.setTimeout(() => setRendered(false), 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, rendered]);
 
-  // 打开时记录原焦点、重置输入并聚焦输入框；关闭时恢复焦点；处理 Tab 焦点陷阱与 Escape
+  // 打开时记录原焦点并聚焦输入框；关闭时恢复焦点；处理 Tab 焦点陷阱与 Escape
   useEffect(() => {
     if (!isOpen) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setQuery('');
-    setIndex(0);
     const raf = requestAnimationFrame(() => inputRef.current?.focus());
 
     const handleTrapKeyDown = (e: KeyboardEvent) => {
@@ -130,13 +146,14 @@ export function CommandPalette({ isOpen, onClose }: Props) {
     [results, index, onClose],
   );
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] transition-opacity duration-200"
       style={{
         background: visible ? 'rgba(10,8,5,0.5)' : 'rgba(10,8,5,0)',
+        pointerEvents: isOpen ? 'auto' : 'none',
       }}
       onClick={onClose}
     >
@@ -192,7 +209,7 @@ export function CommandPalette({ isOpen, onClose }: Props) {
           {query && (
             <button
               type="button"
-              aria-label="Clear search"
+              aria-label={t('cmdPalette.clearSearch')}
               onClick={() => {
                 setQuery('');
                 setIndex(0);
@@ -281,7 +298,7 @@ export function CommandPalette({ isOpen, onClose }: Props) {
                           color: isSelected && !isDisabled ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                         }}
                       >
-                        {cmd.shortcut}
+                        {formatShortcut(cmd.shortcut)}
                       </kbd>
                     )}
                   </div>
