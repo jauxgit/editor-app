@@ -179,6 +179,7 @@ function isPathInside(parent, child) {
 // ===== IPC 来源与信任边界 =====
 
 const DEV_RENDERER_ORIGIN = 'http://localhost:5173';
+const PROD_RENDERER_HOST = 'app';
 
 function isTrustedSenderUrl(rawUrl, dev) {
   if (typeof rawUrl !== 'string' || rawUrl === '') return false;
@@ -189,7 +190,7 @@ function isTrustedSenderUrl(rawUrl, dev) {
     return false;
   }
   if (dev) return parsed.origin === DEV_RENDERER_ORIGIN;
-  return parsed.protocol === 'markedit:' && parsed.host === '';
+  return parsed.protocol === 'markedit:' && parsed.host === PROD_RENDERER_HOST;
 }
 
 function assertTrustedSender(event) {
@@ -502,14 +503,15 @@ function registerCustomProtocol() {
         return new Response('Forbidden', { status: 403 });
       }
       filePath = realPluginFile;
-    } else if (url.host === '') {
-      // 普通 dist 文件
+    } else if (url.host === PROD_RENDERER_HOST) {
+      // 普通 dist 文件（standard: true 的自定义协议必须带固定 host，
+      // 否则 Chromium 会将 markedit:///index.html 规范化为 markedit://index.html/）
       const decoded = decodeUrlPath(url.pathname);
       if (decoded === null) return new Response('Bad Request', { status: 400 });
       if (hasDotDotSegment(decoded)) return new Response('Forbidden', { status: 403 });
       const realDistDir = resolveRealTargetPath(distDir);
       const realDistFile = resolveRealTargetPath(
-        join(distDir, decoded === '/' ? '/index.html' : decoded),
+        join(distDir, decoded === '' || decoded === '/' ? '/index.html' : decoded),
       );
       if (!realDistDir || !realDistFile || !isPathInside(realDistDir, realDistFile)) {
         return new Response('Forbidden', { status: 403 });
@@ -602,7 +604,7 @@ function createWindow() {
       }
     });
   } else {
-    win.loadURL('markedit:///index.html');
+    win.loadURL(`markedit://${PROD_RENDERER_HOST}/index.html`);
   }
 
   Menu.setApplicationMenu(null);
@@ -617,11 +619,11 @@ function createWindow() {
     }
     // 必须用解析后的 origin 精确比对：startsWith 会被
     // http://localhost:5173@evil.com 这类 URL 绕过（真实 host 是 evil.com）
-    // 只允许精确的应用入口：//evil.com/ 会以 markedit:///index.html 为基准
+    // 只允许精确的应用入口：//evil.com/ 会以 markedit://app/index.html 为基准
     // 解析成 markedit://evil.com/，不能因为协议是 markedit: 就放行
     if (parsed.protocol === 'markedit:') {
       return !(
-        parsed.host === '' &&
+        parsed.host === PROD_RENDERER_HOST &&
         (parsed.pathname === '/index.html' || parsed.pathname === '/')
       );
     }

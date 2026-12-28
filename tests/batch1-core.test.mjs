@@ -157,7 +157,7 @@ const { useUpdateStore } = await import('../src/stores/updateStore.ts');
 
 // ===== 通用辅助（每个用例自建输入，避免顺序依赖） =====
 
-const trustedEvent = (url = 'markedit:///index.html') => ({
+const trustedEvent = (url = 'markedit://app/index.html') => ({
   senderFrame: { url },
   sender: { id: 1 },
 });
@@ -523,8 +523,10 @@ test('image:copy requires trusted source and trusted workspace', async () => {
 
 test('trusted sender URL validation and sensitive path helpers', () => {
   resetState();
-  assert.equal(main.isTrustedSenderUrl('markedit:///index.html', false), true);
+  assert.equal(main.isTrustedSenderUrl('markedit://app/index.html', false), true);
   assert.equal(main.isTrustedSenderUrl('markedit://evil.com/index.html', false), false);
+  assert.equal(main.isTrustedSenderUrl('markedit://plugins/demo/index.js', false), false);
+  assert.equal(main.isTrustedSenderUrl('markedit:///index.html', false), false);
   assert.equal(main.isTrustedSenderUrl('http://localhost:5173/', true), true);
   assert.equal(main.isTrustedSenderUrl('http://localhost:5173.evil.com/', true), false);
   assert.equal(main.isTrustedSenderUrl('http://localhost:5173/', false), false);
