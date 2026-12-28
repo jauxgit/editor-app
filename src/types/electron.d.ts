@@ -19,8 +19,13 @@ export interface PluginManifest {
 }
 
 export interface ElectronAPI {
+  /** process.platform of the main process */
+  platform: string
+  /** Resolve the on-disk path of a dropped/picked File (Electron 32+ removed File.path) */
+  getPathForFile: (file: File) => string
   readFile: (filePath: string) => Promise<{ path: string; content: string }>
   writeFile: (filePath: string, content: string) => Promise<boolean>
+  createFile: (filePath: string, content?: string) => Promise<{ ok: boolean; reason?: string }>
   saveDialog: (defaultPath?: string) => Promise<string | null>
   rename: (oldPath: string, newPath: string) => Promise<boolean>
   deleteFile: (filePath: string) => Promise<boolean>
@@ -29,23 +34,31 @@ export interface ElectronAPI {
   openFolderDialog: () => Promise<{ path: string } | null>
   listDir: (dirPath: string) => Promise<FileEntry[]>
   ensureDir: (dirPath: string) => Promise<void>
-  showConfirmDialog: (message: string, title: string) => Promise<boolean>
+  showConfirmDialog: (
+    message: string,
+    title: string,
+    trustFolderPath?: string,
+  ) => Promise<boolean>
   confirmUnsaved: (message: string, title: string) => Promise<'save' | 'discard' | 'cancel'>
   copyImage: (sourcePath: string, workspaceRoot: string) => Promise<{
     success: boolean
     relativePath: string
     thumbnailPath: string | null
     filename: string
+    path?: string
+    reason?: string
   }>
   writeBase64Image: (workspaceRoot: string, base64Data: string, filename: string) => Promise<{
     success: boolean
     relativePath: string
     thumbnailPath: string | null
     filename: string
+    path?: string
+    reason?: string
   }>
-  onFileOpened: (cb: (data: { path: string; content: string }) => void) => void
-  onFolderOpened: (cb: (data: { path: string }) => void) => void
-  onMenuSave: (cb: () => void) => void
+  onFileOpened: (cb: (data: { path: string; content: string }) => void) => () => void
+  onFolderOpened: (cb: (data: { path: string }) => void) => () => void
+  onMenuSave: (cb: () => void) => () => void
   /** 窗口关闭前回调；返回 false 取消关闭（用于逐标签确认未保存内容） */
   onBeforeClose: (cb: () => boolean | Promise<boolean>) => void
   getAppPath: () => Promise<string>
@@ -55,7 +68,7 @@ export interface ElectronAPI {
   scanPlugins: () => Promise<PluginManifest[]>
   // 下载更新
   startDownload: (url: string, filename?: string) => Promise<{ success: boolean; filePath?: string; reason?: string }>
-  onDownloadProgress: (callback: (data: { received: number; total: number; percent: number; done?: boolean; filePath?: string }) => void) => void
+  onDownloadProgress: (callback: (data: { received: number; total: number; percent: number; done?: boolean; filePath?: string }) => void) => () => void
   /** 静默安装已下载的安装包并退出当前进程，安装完成后自动重启 */
   installAndRestart: (installerPath: string) => Promise<{ success: boolean; reason?: string }>
   // 全局搜索
@@ -66,6 +79,8 @@ export interface ElectronAPI {
   maximizeWindow: () => Promise<void>
   closeWindow: () => Promise<void>
   isWindowMaximized: () => Promise<boolean>
+  /** Subscribe to main-process maximize/unmaximize events. Returns an unsubscribe function. */
+  onWindowMaximizedChange: (cb: (maximized: boolean) => void) => () => void
 }
 
 declare global {

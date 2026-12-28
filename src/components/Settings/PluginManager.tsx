@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../lib/i18n';
 import { pluginRegistry, usePlugins } from '../../lib/pluginRegistry';
 import { useEditorStore } from '../../stores/editorStore';
@@ -8,32 +8,97 @@ interface Props {
   onClose: () => void;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.getClientRects().length > 0 && el.getAttribute('aria-disabled') !== 'true',
+  );
+}
+
 export function PluginManager({ isOpen, onClose }: Props) {
   const t = useT();
   const registry = usePlugins();
   const disabledPlugins = useEditorStore((s) => s.disabledPlugins);
   const togglePlugin = useEditorStore((s) => s.togglePlugin);
   const [refreshing, setRefreshing] = useState(false);
+  const [rendered, setRendered] = useState(isOpen);
   const [visible, setVisible] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
 
-  // 开启动画
+  if (isOpen && !rendered) {
+    setRendered(true);
+  }
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // 进退场动画：关闭时延后 200ms 卸载 DOM
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => setVisible(true));
-    } else {
-      setVisible(false);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
     }
-  }, [isOpen]);
+    if (!rendered) return;
+    const raf = requestAnimationFrame(() => setVisible(false));
+    const timer = window.setTimeout(() => setRendered(false), 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, rendered]);
 
-  // ESC 关闭
+  // ESC 关闭 + Tab 焦点陷阱 + 关闭后恢复触发点焦点
   useEffect(() => {
     if (!isOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const raf = requestAnimationFrame(() => {
+      const focusables = getFocusableElements(dialogRef.current);
+      (focusables[0] ?? dialogRef.current)?.focus();
+    });
+
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusableElements(dialogRef.current);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !dialogRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', handler);
+      const prev = previousFocusRef.current;
+      if (prev && prev.isConnected) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    };
+  }, [isOpen]);
 
   const plugins = registry.listAll();
   const activeCount = plugins.filter((p) => p.active).length;
@@ -60,18 +125,24 @@ export function PluginManager({ isOpen, onClose }: Props) {
     window.electronAPI?.openPluginDir();
   };
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center transition-all duration-200"
       style={{
         background: visible ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0)',
+        pointerEvents: isOpen ? 'auto' : 'none',
         // backdropFilter: visible ? 'blur(6px)' : 'blur(0px)',
       }}
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="plugin-manager-title"
+        tabIndex={-1}
         className="w-full max-w-lg rounded-xl border shadow-2xl overflow-hidden transition-all duration-200"
         style={{
           background: 'var(--bg-elevated)',
@@ -87,8 +158,10 @@ export function PluginManager({ isOpen, onClose }: Props) {
           className="flex items-center justify-between px-5 py-4 border-b"
           style={{ borderColor: 'var(--border)' }}
         >
-          <h2 className="text-base font-medium">{t('plugin.title')}</h2>
+          <h2 id="plugin-manager-title" className="text-base font-medium">{t('plugin.title')}</h2>
           <button
+            type="button"
+            aria-label={t('about.close')}
             onClick={onClose}
             className="flex items-center justify-center w-6 h-6 rounded transition-colors"
             style={{ color: 'var(--text-dim)' }}
@@ -156,6 +229,10 @@ export function PluginManager({ isOpen, onClose }: Props) {
               </div>
               {/* Toggle switch */}
               <button
+                type="button"
+                role="switch"
+                aria-checked={p.active}
+                aria-label={p.name}
                 onClick={() => handleToggle(p.id)}
                 className="relative w-10 h-5 rounded-full transition-colors shrink-0"
                 style={{ background: p.active ? 'var(--accent)' : 'var(--border)' }}

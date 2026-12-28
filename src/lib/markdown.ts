@@ -56,9 +56,191 @@ function rehypeSafeUrls() {
   return (tree: HastNode) => sanitizeUrlAttributes(tree)
 }
 
+interface MdNode {
+  type: string
+  value?: string
+  children?: MdNode[]
+}
+
+/**
+ * 段落（非 code/inlineCode）内的单换行 → mdast `break` 节点（渲染为 `<br>`）。
+ * 不再用全局正则预处理，避免给围栏/缩进代码块追加尾随空格。
+ */
+export function remarkSoftBreaks() {
+  const transform = (node: MdNode, insideParagraph: boolean): void => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'code' || node.type === 'inlineCode') return
+    const inParagraph = insideParagraph || node.type === 'paragraph'
+    if (!Array.isArray(node.children)) return
+    const nextChildren: MdNode[] = []
+    for (const child of node.children) {
+      if (
+        inParagraph &&
+        child?.type === 'text' &&
+        typeof child.value === 'string' &&
+        child.value.includes('\n')
+      ) {
+        const parts = child.value.split('\n')
+        parts.forEach((part, index) => {
+          if (index > 0) nextChildren.push({ type: 'break' })
+          if (part.length > 0) nextChildren.push({ ...child, value: part })
+        })
+        continue
+      }
+      transform(child, inParagraph)
+      nextChildren.push(child)
+    }
+    node.children = nextChildren
+  }
+  return (tree: MdNode) => transform(tree, false)
+}
+
+export interface LocalImageRewriteOptions {
+  docPath?: string | null
+  workspaceRoot?: string | null
+  enabled?: boolean
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function dirnameCompat(p: string): string {
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  if (idx < 0) return ''
+  if (idx === 0) return p.slice(0, 1)
+  if (idx === 2 && /^[a-zA-Z]:/.test(p)) return p.slice(0, 3)
+  return p.slice(0, idx)
+}
+
+function joinAndNormalizeLocalPath(base: string, relative: string): string {
+  const combined = `${base.replace(/[\\/]+$/, '')}/${relative}`
+  const isWin = /^[a-zA-Z]:/.test(base) || base.includes('\\')
+  const sepChar = isWin ? '\\' : '/'
+  const driveMatch = /^([a-zA-Z]:)[/\\]/.exec(combined)
+  const drive = driveMatch ? driveMatch[1] : ''
+  const rest = drive ? combined.slice(drive.length + 1) : combined
+  const absolute = !drive && combined.startsWith('/')
+  const stack: string[] = []
+  for (const seg of rest.split(/[/\\]/)) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      stack.pop()
+      continue
+    }
+    stack.push(seg)
+  }
+  if (drive) return `${drive}${sepChar}${stack.join(sepChar)}`
+  return `${absolute ? sepChar : ''}${stack.join(sepChar)}`
+}
+
+/**
+ * 将相对图片路径解析为绝对路径（基于文档目录优先，退到工作区根）。
+ * 仅处理相对路径；http(s)/data/blob/markedit/file 等协议与锚点原样保留。
+ */
+export function resolveLocalImagePath(
+  src: string,
+  docPath?: string | null,
+  workspaceRoot?: string | null,
+): string | null {
+  if (typeof src !== 'string') return null
+  let raw = src.trim()
+  if (!raw) return null
+  if (raw.startsWith('#')) return null
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return null
+  if (raw.startsWith('//')) return null
+  const queryIdx = raw.search(/[?#]/)
+  if (queryIdx >= 0) raw = raw.slice(0, queryIdx)
+  if (!raw) return null
+  const decoded = safeDecodeURIComponent(raw)
+  if (!decoded) return null
+  if (decoded.startsWith('/') || decoded.startsWith('\\')) return null
+  if (/^[a-zA-Z]:/.test(decoded)) return null
+  const base = docPath ? dirnameCompat(docPath) || workspaceRoot || '' : workspaceRoot || ''
+  if (!base) return null
+  return joinAndNormalizeLocalPath(base, decoded)
+}
+
+function normalizeFsPath(p: string): string {
+  let s = p.trim()
+  if (s.startsWith('\\\\?\\UNC\\')) s = '\\\\' + s.slice('\\\\?\\UNC\\'.length)
+  else if (s.startsWith('\\\\?\\')) s = s.slice('\\\\?\\'.length)
+  s = s.replace(/\\/g, '/')
+  if (s.startsWith('//')) s = '//' + s.slice(2).replace(/\/+/g, '/')
+  else s = s.replace(/\/+/g, '/')
+  if (s.length > 3) s = s.replace(/\/+$/, '')
+  return s
+}
+
+/**
+ * 将工作区相对的图片路径（如 `assets/images/x.png`）转换为相对于当前文档所在
+ * 目录的 POSIX 相对路径。子目录文档（如 `docs/note.md`）会得到 `../assets/...`；
+ * 根目录文档、untitled 文档或不在工作区内的文档原样返回。
+ */
+export function toDocRelativeImagePath(
+  workspaceRelative: string,
+  docPath?: string | null,
+  workspaceRoot?: string | null,
+): string {
+  const rel = workspaceRelative.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!rel || !docPath || !workspaceRoot) return rel
+  const root = normalizeFsPath(workspaceRoot)
+  const doc = normalizeFsPath(docPath)
+  if (!root || !doc) return rel
+  const rootPrefix = root.endsWith('/') ? root : `${root}/`
+  if (!doc.toLowerCase().startsWith(rootPrefix.toLowerCase())) return rel
+  const docRel = doc.slice(rootPrefix.length)
+  if (!docRel) return rel
+  const docDir = dirnameCompat(docRel)
+  const fromSegs = docDir ? docDir.split('/').filter(Boolean) : []
+  const toSegs = rel.split('/').filter((seg) => seg && seg !== '.')
+  let common = 0
+  while (
+    common < fromSegs.length &&
+    common < toSegs.length &&
+    fromSegs[common].toLowerCase() === toSegs[common].toLowerCase()
+  ) {
+    common++
+  }
+  const parts = [
+    ...Array.from({ length: fromSegs.length - common }, () => '..'),
+    ...toSegs.slice(common),
+  ]
+  return parts.join('/')
+}
+
+function rewriteLocalImagesInTree(
+  node: HastNode,
+  options: { docPath?: string | null; workspaceRoot?: string | null },
+): void {
+  if (node.type === 'element' && node.tagName === 'img' && node.properties) {
+    const src = node.properties.src
+    if (typeof src === 'string') {
+      const absPath = resolveLocalImagePath(src, options.docPath, options.workspaceRoot)
+      if (absPath) {
+        node.properties.src = `markedit://local-asset/?path=${encodeURIComponent(absPath)}`
+      }
+    }
+  }
+  for (const child of node.children ?? []) rewriteLocalImagesInTree(child, options)
+}
+
+/** 将相对 `<img src>` 改写为受控的 `markedit://local-asset/?path=...` */
+export function rehypeLocalImages(options: LocalImageRewriteOptions = {}) {
+  return (tree: HastNode) => {
+    if (!options.enabled) return
+    rewriteLocalImagesInTree(tree, options)
+  }
+}
+
 const defaultProcessor = (unified() as any)
   .use(remarkParse)
   .use(remarkGfm)
+  .use(remarkSoftBreaks)
   .use(remarkRehype, { allowDangerousHtml: false })
   .use(rehypeSlug)
   .use(rehypeMarkExplicitLanguage)
@@ -67,15 +249,9 @@ const defaultProcessor = (unified() as any)
   .use(rehypeSafeUrls)
   .use(rehypeStringify, { allowDangerousHtml: false })
 
-/** 将单换行转换为 Markdown 软换行（`  \n` → `<br>`），保留段落分隔 `\n\n` */
-function preprocessSoftBreaks(md: string): string {
-  // 非代码块内的单 \n 替换为 空格+空格+\n（Markdown 软换行语法）
-  return md.replace(/(?<!\n)\n(?!\n)/g, '  \n')
-}
-
 /** Markdown → HTML（remark/rehype 管线，processSync） */
 export function renderMarkdown(md: string): string {
-  const result = defaultProcessor.processSync(preprocessSoftBreaks(md))
+  const result = defaultProcessor.processSync(md)
   return String(result)
 }
 
@@ -93,6 +269,7 @@ export function renderMarkdownWithPlugins(
     processor = processor.use(plugin as any, opts as any)
   }
 
+  processor = processor.use(remarkSoftBreaks)
   processor = processor.use(remarkRehype as any, { allowDangerousHtml: false })
 
   for (const [plugin, opts] of options.rehypePlugins ?? []) {
@@ -101,7 +278,7 @@ export function renderMarkdownWithPlugins(
 
   processor = processor.use(rehypeSafeUrls)
   processor = processor.use(rehypeStringify as any, { allowDangerousHtml: false })
-  const result = processor.processSync(preprocessSoftBreaks(md))
+  const result = processor.processSync(md)
   return String(result)
 }
 

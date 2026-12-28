@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { useT } from '../../lib/i18n'
 import { useToastStore, type ToastType } from '../../stores/toastStore'
+import { useUpdateStore } from '../../stores/updateStore'
 
 const toastAccent: Record<ToastType, string> = {
   success: '#3d9a5f',
@@ -16,6 +18,7 @@ const toastIcon: Record<ToastType, string> = {
 }
 
 function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type: ToastType; message: string; detail?: string; onDismiss: (id: string) => void }) {
+  const t = useT()
   const [enter, setEnter] = useState(false)
   useEffect(() => {
     const raf = requestAnimationFrame(() => setEnter(true))
@@ -57,7 +60,7 @@ function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type:
           style={{ color: 'var(--text-dim)' }}
           onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
           onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-          aria-label="Dismiss notification"
+          aria-label={t('toast.dismiss')}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
             <line x1="2" y1="2" x2="8" y2="8" />
@@ -72,11 +75,43 @@ function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type:
 export function ToastContainer() {
   const toasts = useToastStore((state) => state.toasts)
   const dismissToast = useToastStore((state) => state.dismissToast)
+  const updateShowPrompt = useUpdateStore((state) => state.showPrompt)
+  const updateStatus = useUpdateStore((state) => state.status)
+  const hasVisibleUpdate =
+    updateShowPrompt &&
+    updateStatus !== 'idle' &&
+    updateStatus !== 'latest' &&
+    updateStatus !== 'checking'
+  const [updateHeight, setUpdateHeight] = useState(0)
+
+  useEffect(() => {
+    if (!hasVisibleUpdate) return
+
+    const measure = () => {
+      const el = document.querySelector<HTMLElement>('[data-update-toast]')
+      setUpdateHeight(el ? el.offsetHeight : 0)
+    }
+
+    const raf = requestAnimationFrame(measure)
+    const target = document.querySelector<HTMLElement>('[data-update-toast]')
+    const ro = target && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    if (target) ro?.observe(target)
+
+    return () => {
+      cancelAnimationFrame(raf)
+      ro?.disconnect()
+    }
+  }, [hasVisibleUpdate, updateStatus])
 
   if (toasts.length === 0) return null
 
+  const bottomOffset = hasVisibleUpdate ? 40 + (updateHeight || 112) + 10 : 40
+
   return (
-    <div className="fixed right-4 bottom-10 z-[70] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 pointer-events-none">
+    <div
+      className="fixed right-4 z-[70] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 pointer-events-none transition-[bottom] duration-200"
+      style={{ bottom: `${bottomOffset}px` }}
+    >
       {toasts.map((toast) => (
         <ToastItem
           key={toast.id}

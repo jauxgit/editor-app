@@ -52,6 +52,7 @@ export class PluginRegistry {
   private builtinIds = new Set<string>();
   private listeners = new Set<() => void>();
   private _version = 0;
+  private externalLoadToken = 0;
 
   get version() {
     return this._version;
@@ -70,6 +71,24 @@ export class PluginRegistry {
     this.plugins.set(plugin.id, plugin);
     this.activeIds.add(plugin.id);
     if (builtin) this.builtinIds.add(plugin.id);
+    this.changed();
+  }
+
+  /**
+   * 注册外置插件：未禁用时先 await activate 再加入 activeIds；
+   * 已禁用则只注册不激活，避免「未激活却被 deactivate」。
+   */
+  async registerExternal(plugin: MarkEditPlugin, disabled = false): Promise<void> {
+    this.plugins.set(plugin.id, plugin);
+    this.activeIds.delete(plugin.id);
+    try {
+      if (!disabled) {
+        await plugin.activate?.();
+        this.activeIds.add(plugin.id);
+      }
+    } catch (err) {
+      console.error(`[plugin] activate failed for ${plugin.id}:`, err);
+    }
     this.changed();
   }
 
@@ -199,13 +218,29 @@ export class PluginRegistry {
 
   /** 清除并重新加载所有外置插件 */
   async reloadExternal() {
-    // 删除非内置插件
+    // 先逐个反激活外置插件（单个失败不阻断其他插件卸载）
+    const externalIds: string[] = [];
     for (const [id] of this.plugins) {
       if (!this.builtinIds.has(id)) {
-        this.activeIds.delete(id);
-        this.plugins.delete(id);
+        externalIds.push(id);
       }
     }
+    for (const id of externalIds) {
+      const p = this.plugins.get(id);
+      if (p && this.activeIds.has(id)) {
+        try {
+          await p.deactivate?.();
+        } catch (err) {
+          console.error(`[plugin] deactivate failed for ${id}:`, err);
+        }
+      }
+    }
+    for (const id of externalIds) {
+      this.activeIds.delete(id);
+      this.plugins.delete(id);
+    }
+    // 递增令牌使动态 import URL 变化，绕过 ESM 模块缓存
+    this.externalLoadToken++;
     this.changed();
     await this.scanExternal();
   }
@@ -249,36 +284,41 @@ export class PluginRegistry {
   async scanExternal() {
     if (!window.electronAPI) return;
     const manifests = await window.electronAPI.scanPlugins();
+    const disabledIds = this.getDisabledPluginIds();
     for (const m of manifests) {
       if (this.has(m.id)) continue; // 不覆盖已有插件（含内置）
       try {
-        // 使用完整协议 URL，确保 dev（localhost）和 production（markedit://）都走同一协议处理器
-        const mod = await import(/* @vite-ignore */ `markedit://plugins/${m.id}/${m.entry}`);
+        // 附带递增 ?v= 参数绕过 ESM 缓存；完整协议 URL 保证 dev/production 走同一协议处理器
+        const mod = await import(
+          /* @vite-ignore */ `markedit://plugins/${m.id}/${m.entry}?v=${this.externalLoadToken}`
+        );
         if (mod.default) {
-          this.register({
-            ...mod.default,
-            id: m.id,
-            name: m.name || mod.default.name || m.id,
-            version: m.version || mod.default.version || '0.0.0',
-            description: m.description || mod.default.description,
-          });
-          // 检查持久化状态：如果该插件在禁用列表，则停用它
-          try {
-            const raw = localStorage.getItem('markedit-settings');
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              const state = parsed?.state;
-              if (state?.disabledPlugins?.includes(m.id)) {
-                this.deactivate(m.id);
-              }
-            }
-          } catch {
-            /* 静默 */
-          }
+          await this.registerExternal(
+            {
+              ...mod.default,
+              id: m.id,
+              name: m.name || mod.default.name || m.id,
+              version: m.version || mod.default.version || '0.0.0',
+              description: m.description || mod.default.description,
+            },
+            disabledIds.has(m.id),
+          );
         }
       } catch (e) {
         console.error(`[plugin] failed to load ${m.id}:`, e);
       }
+    }
+  }
+
+  private getDisabledPluginIds(): Set<string> {
+    try {
+      const raw = localStorage.getItem('markedit-settings');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      const list = parsed?.state?.disabledPlugins;
+      return Array.isArray(list) ? new Set(list as string[]) : new Set();
+    } catch {
+      return new Set();
     }
   }
 }

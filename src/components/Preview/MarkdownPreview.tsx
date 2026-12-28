@@ -1,7 +1,17 @@
-import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
+import type { Plugin } from 'unified';
 import { getFont } from '../../lib/editorFonts';
 import { applyHighlightTheme } from '../../lib/highlightThemes';
-import { renderMarkdownWithPlugins } from '../../lib/markdown';
+import { rehypeLocalImages, renderMarkdownWithPlugins } from '../../lib/markdown';
+import { rehypeCodeLabels } from '../../lib/rehype-code-labels';
 import { usePlugins } from '../../lib/pluginRegistry';
 import { useEditorStore } from '../../stores/editorStore';
 
@@ -14,6 +24,12 @@ interface Props {
   onTocChange?: (items: TocItem[]) => void;
   /** 当前活跃标题 ID 变更回调 */
   onActiveIdChange?: (id: string | null) => void;
+  /** 工作区根目录（解析相对图片路径） */
+  workspaceRoot?: string | null;
+  /** 当前文档路径（相对图片路径优先基于其所在目录解析） */
+  docPath?: string | null;
+  /** 暴露设置滚动比例的回调（双向滚动同步） */
+  scrollToRatioRef?: MutableRefObject<((ratio: number) => void) | null>;
 }
 
 export interface TocItem {
@@ -36,23 +52,70 @@ function extractToc(html: string): TocItem[] {
   return items;
 }
 
-export function MarkdownPreview({ content, scrollRatio, onScrollChange, onTocChange, onActiveIdChange }: Props) {
+export function MarkdownPreview({
+  content,
+  scrollRatio,
+  onScrollChange,
+  onTocChange,
+  onActiveIdChange,
+  workspaceRoot,
+  docPath,
+  scrollToRatioRef,
+}: Props) {
   const registry = usePlugins();
+  const language = useEditorStore((s) => s.language);
+
+  const electronEnabled = typeof window !== 'undefined' && Boolean(window.electronAPI);
+  const rehypePlugins = useMemo(() => {
+    const plugins: [Plugin, unknown?][] = [];
+    if (electronEnabled) {
+      plugins.push([rehypeLocalImages, { docPath, workspaceRoot, enabled: true }]);
+    }
+    for (const [plugin, opts] of registry.getRehypePlugins()) {
+      if (plugin === (rehypeCodeLabels as unknown as Plugin)) {
+        plugins.push([
+          plugin,
+          { ...(typeof opts === 'object' && opts ? opts : {}), lang: language },
+        ]);
+      } else {
+        plugins.push([plugin, opts]);
+      }
+    }
+    return plugins;
+  }, [docPath, workspaceRoot, electronEnabled, registry.version, language]);
 
   const html = useMemo(
     () =>
       renderMarkdownWithPlugins(content, {
         remarkPlugins: registry.getRemarkPlugins(),
-        rehypePlugins: registry.getRehypePlugins(),
+        rehypePlugins,
       }),
-    [content, registry.version],
+    [content, registry.version, rehypePlugins],
   );
   const tocItems = useMemo(() => extractToc(html), [html]);
   const highlightTheme = useEditorStore((s) => s.highlightTheme);
   const font = useEditorStore((s) => s.font);
   const ref = useRef<HTMLDivElement>(null);
   const isSyncing = useRef(false);
+  const syncLockUntil = useRef(0);
+  const syncReleaseRaf = useRef<number | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+
+  const applyScrollRatio = useCallback((ratio: number) => {
+    const el = ref.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    if (max <= 0) return;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    isSyncing.current = true;
+    syncLockUntil.current = Date.now() + 80;
+    el.scrollTop = clamped * max;
+    if (syncReleaseRaf.current !== null) cancelAnimationFrame(syncReleaseRaf.current);
+    syncReleaseRaf.current = requestAnimationFrame(() => {
+      isSyncing.current = false;
+      syncReleaseRaf.current = null;
+    });
+  }, []);
 
   // 同步 tocItems 到父级
   useEffect(() => {
@@ -76,26 +139,32 @@ export function MarkdownPreview({ content, scrollRatio, onScrollChange, onTocCha
     ref.current.style.setProperty('font-family', def.uiFont, 'important');
   }, [font, html]);
 
-  // 同步滚动位置（来自编辑器）
+  // 同步滚动位置（来自编辑器，兼容旧 scrollRatio prop）
   useEffect(() => {
-    if (!ref.current || scrollRatio === undefined) return;
-    const el = ref.current;
-    const max = el.scrollHeight - el.clientHeight;
-    if (max > 0) {
-      isSyncing.current = true;
-      el.scrollTop = scrollRatio * max;
-      requestAnimationFrame(() => {
-        isSyncing.current = false;
-      });
-    }
-  }, [scrollRatio]);
+    if (scrollRatio === undefined) return;
+    applyScrollRatio(scrollRatio);
+  }, [scrollRatio, applyScrollRatio]);
+
+  // 暴露设置滚动比例的回调（供父级双向滚动同步使用）
+  useEffect(() => {
+    if (!scrollToRatioRef) return;
+    scrollToRatioRef.current = applyScrollRatio;
+    return () => {
+      if (scrollToRatioRef.current === applyScrollRatio) scrollToRatioRef.current = null;
+      if (syncReleaseRaf.current !== null) {
+        cancelAnimationFrame(syncReleaseRaf.current);
+        syncReleaseRaf.current = null;
+      }
+      isSyncing.current = false;
+    };
+  }, [scrollToRatioRef, applyScrollRatio]);
 
   // 发出滚动事件
   useEffect(() => {
     const el = ref.current;
     if (!el || !onScrollChange) return;
     const handler = () => {
-      if (isSyncing.current) return;
+      if (isSyncing.current || Date.now() < syncLockUntil.current) return;
       const max = el.scrollHeight - el.clientHeight;
       if (max > 0) onScrollChange(el.scrollTop / max);
     };

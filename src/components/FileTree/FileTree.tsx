@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useWorkspaceStore, normalizePath } from '../../stores/workspaceStore'
+import { isCaseInsensitivePlatform, namesCollide } from '../../lib/commands'
 import { useT } from '../../lib/i18n'
 import { useToastStore } from '../../stores/toastStore'
-import { createNamedFileInDir, renameEntry } from '../../lib/workspaceActions'
+import { createNamedFileInDir, renameEntry, saveTab } from '../../lib/workspaceActions'
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu/index'
 import type { FileEntry } from '../../types/electron'
 
@@ -12,11 +13,30 @@ import type { FileEntry } from '../../types/electron'
  * cause of "chevron open, children empty" after search reveal.
  */
 function pathKey(path: string): string {
-  return normalizePath(path).toLowerCase()
+  const normalized = normalizePath(path)
+  const platform = typeof window !== 'undefined' ? window.electronAPI?.platform : undefined
+  return isCaseInsensitivePlatform(platform) ? normalized.toLowerCase() : normalized
 }
 
 function pathKeyEq(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b)
+}
+
+/** 判断 tabPath 是否等于 entryPath 或位于其目录内（按平台大小写规则） */
+function isPathUnderEntry(
+  tabPath: string,
+  entryPath: string,
+  isDirectory: boolean,
+  platform?: string,
+): boolean {
+  const caseInsensitive = isCaseInsensitivePlatform(platform)
+  const norm = (p: string) => {
+    const n = normalizePath(p)
+    return caseInsensitive ? n.toLowerCase() : n
+  }
+  const tabN = norm(tabPath)
+  const entryN = norm(entryPath)
+  return tabN === entryN || (isDirectory && tabN.startsWith(entryN + '/'))
 }
 
 interface TreeNodeProps {
@@ -87,12 +107,14 @@ function CreateFileInput({
   onChange,
   onConfirm,
   onCancel,
+  placeholder,
 }: {
   depth: number
   value: string
   onChange: (v: string) => void
   onConfirm: () => void
   onCancel: () => void
+  placeholder: string
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmedRef = useRef(false)
@@ -140,7 +162,7 @@ function CreateFileInput({
           color: 'var(--text-primary)',
           borderColor: 'var(--accent)',
         }}
-        placeholder="filename.md"
+        placeholder={placeholder}
       />
     </div>
   )
@@ -304,21 +326,23 @@ function TreeNode({
         )}
 
         {entry.isDirectory && !renaming && (
-          <span
-            className="ml-auto text-xs font-bold opacity-0 group-hover:opacity-100 transition-opacity cursor-default shrink-0"
+          <button
+            type="button"
+            className="ml-auto flex h-5 w-5 items-center justify-center rounded opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0"
             style={{ color: 'var(--accent)' }}
             onClick={e => { e.stopPropagation(); onAddFile(entry) }}
             title={t('fileTree.addFile')}
+            aria-label={t('fileTree.addFile')}
           >
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
               <line x1="6" y1="2" x2="6" y2="10" /><line x1="2" y1="6" x2="10" y2="6" />
             </svg>
-          </span>
+          </button>
         )}
       </div>
 
       {entry.isDirectory && isExpanded && (
-        <div style={{ transition: 'all 0.15s' }}>
+        <div>
           {isCreatingHere && (
             <CreateFileInput
               depth={depth + 1}
@@ -326,6 +350,7 @@ function TreeNode({
               onChange={onCreateValueChange}
               onConfirm={onConfirmCreate}
               onCancel={onCancelCreate}
+              placeholder={t('fileTree.newFilePlaceholder')}
             />
           )}
           {children === undefined || isLoading ? (
@@ -380,6 +405,7 @@ export function FileTree() {
   const createBusyRef = useRef(false)
   const childrenMapRef = useRef(childrenMap)
   const entriesRef = useRef(entries)
+  const expandedDirsRef = useRef(expandedDirs)
 
   useEffect(() => {
     childrenMapRef.current = childrenMap
@@ -387,6 +413,9 @@ export function FileTree() {
   useEffect(() => {
     entriesRef.current = entries
   }, [entries])
+  useEffect(() => {
+    expandedDirsRef.current = expandedDirs
+  }, [expandedDirs])
 
   const root = useWorkspaceStore(s => s.root)
   const refreshSignal = useWorkspaceStore(s => s.refreshSignal)
@@ -403,8 +432,13 @@ export function FileTree() {
     let cancelled = false
 
     const loadRoot = async () => {
-      if (!root || !window.electronAPI) {
-        if (!cancelled) setEntries([])
+      const api = window.electronAPI
+      if (!root || !api) {
+        if (!cancelled) {
+          setEntries([])
+          setChildrenMap({})
+          setLoadingDirs(new Set())
+        }
         return
       }
 
@@ -414,26 +448,46 @@ export function FileTree() {
           localStorage.getItem(`markedit-expanded-dirs:${keyRoot}`)
           ?? localStorage.getItem(`markedit-expanded-dirs:${root}`)
         const raw: string[] = saved ? JSON.parse(saved) as string[] : []
-        // Normalize persisted keys to pathKey form
+        // Merge: keep current expansion + localStorage (do not wipe reveal state)
         const nextExpanded = new Set(raw.map(pathKey))
-        const nextEntries = await window.electronAPI.listDir(root)
+        for (const p of expandedDirsRef.current) nextExpanded.add(pathKey(p))
+
+        const nextEntries = await api.listDir(root)
         if (cancelled) return
 
-        setChildrenMap(prev => {
-          const next: Record<string, FileEntry[]> = {}
-          const rootN = pathKey(root)
-          for (const [k, v] of Object.entries(prev)) {
-            const nk = pathKey(k)
-            if (nk === rootN || nk.startsWith(rootN + '/')) next[nk] = v
+        // 刷新/切换根目录：清理旧 childrenMap 缓存，仅并发重载当前展开的可见子目录
+        const nextMap: Record<string, FileEntry[]> = {}
+        let level = nextEntries.filter(
+          e => e.isDirectory && nextExpanded.has(pathKey(e.path)),
+        )
+        while (level.length > 0) {
+          const batch = await Promise.all(
+            level.map(async (dir) => {
+              try {
+                return [pathKey(dir.path), await api.listDir(dir.path)] as const
+              } catch {
+                return [pathKey(dir.path), [] as FileEntry[]] as const
+              }
+            }),
+          )
+          if (cancelled) return
+          const nextLevel: FileEntry[] = []
+          for (const [key, kids] of batch) {
+            nextMap[key] = kids
+            for (const child of kids) {
+              if (child.isDirectory && nextExpanded.has(pathKey(child.path))) {
+                nextLevel.push(child)
+              }
+            }
           }
-          return next
-        })
-        // Merge: keep current expansion + localStorage (do not wipe reveal state)
-        setExpandedDirs(prev => {
-          const next = new Set(nextExpanded)
-          for (const p of prev) next.add(pathKey(p))
-          return next
-        })
+          level = nextLevel
+        }
+        if (cancelled) return
+
+        childrenMapRef.current = nextMap
+        setChildrenMap(nextMap)
+        setLoadingDirs(new Set())
+        setExpandedDirs(nextExpanded)
         setEntries(nextEntries)
       } catch (error) {
         if (cancelled) return
@@ -584,7 +638,7 @@ export function FileTree() {
           for (const part of dirParts) {
             if (ticket !== revealLatestRef.current) return
             const child = listing.find(
-              (c) => c.isDirectory && c.name.toLowerCase() === part.toLowerCase(),
+              (c) => c.isDirectory && namesCollide(c.name, part, api.platform),
             )
             if (!child) break
 
@@ -707,9 +761,10 @@ export function FileTree() {
   }, [cancelCreate, createValue, creatingIn, root])
 
   const handleRefresh = useCallback(() => {
+    if (!root) return
     useWorkspaceStore.getState().triggerRefresh()
     showToast({ type: 'info', message: t('toast.fileTreeRefreshed'), duration: 1600 })
-  }, [showToast, t])
+  }, [root, showToast, t])
 
   const handleCollapseAll = useCallback(() => {
     setExpandedDirs(new Set())
@@ -724,16 +779,45 @@ export function FileTree() {
   }, [])
 
   const handleDelete = useCallback(async (entry: FileEntry) => {
-    if (!window.electronAPI) return
+    const api = window.electronAPI
+    if (!api) return
     setCtxMenu(null)
     const confirmed = window.confirm(t(entry.isDirectory ? 'confirm.deleteFolder' : 'confirm.deleteFile', { name: entry.name }))
     if (!confirmed) return
+
+    const matchesEntry = (tabPath: string) => isPathUnderEntry(tabPath, entry.path, entry.isDirectory, api.platform)
+    const affectedTabs = useWorkspaceStore.getState().openTabs.filter(tab => matchesEntry(tab.path))
+
+    // 删除前确认/保存下属脏标签；用户取消则中止删除
+    for (const tab of affectedTabs) {
+      if (!tab.isDirty) continue
+      const message = t('confirm.unsavedMessage', { name: tab.name })
+      const title = t('confirm.unsavedTitle')
+      const action = await api.confirmUnsaved(message, title)
+      if (action === 'cancel') return
+      if (action === 'save') {
+        const saved = await saveTab(tab)
+        if (!saved) return
+      }
+    }
+
     try {
-      const ok = entry.isDirectory ? await window.electronAPI.deleteDir(entry.path) : await window.electronAPI.deleteFile(entry.path)
+      const ok = entry.isDirectory ? await api.deleteDir(entry.path) : await api.deleteFile(entry.path)
       if (!ok) throw new Error(entry.path)
       const store = useWorkspaceStore.getState()
-      const isOpen = store.openTabs.some(tab => pathKeyEq(tab.path, entry.path))
-      if (isOpen) store.closeTab(entry.path)
+      for (const tab of store.openTabs) {
+        if (matchesEntry(tab.path)) store.closeTab(tab.path)
+      }
+      if (entry.isDirectory) {
+        const entryKey = pathKey(entry.path)
+        setExpandedDirs(prev => {
+          const next = new Set(prev)
+          for (const k of next) {
+            if (k === entryKey || k.startsWith(entryKey + '/')) next.delete(k)
+          }
+          return next
+        })
+      }
       store.triggerRefresh()
       showToast({ type: 'success', message: t(entry.isDirectory ? 'toast.folderDeleted' : 'toast.fileDeleted'), detail: entry.path })
     } catch (error) {
@@ -767,13 +851,43 @@ export function FileTree() {
           {t('fileTree.title')}
         </span>
         <div className="flex items-center gap-1">
-          <button title={t('fileTree.addFile')} onClick={handleRootNewFile} className="flex h-6 w-6 items-center justify-center rounded" style={{ color: 'var(--text-dim)' }} onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')} onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
+          <button
+            type="button"
+            disabled={!root}
+            title={t('fileTree.addFile')}
+            aria-label={t('fileTree.addFile')}
+            onClick={handleRootNewFile}
+            className="flex h-6 w-6 items-center justify-center rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ color: 'var(--text-dim)' }}
+            onMouseEnter={e => { if (root) e.currentTarget.style.background = 'var(--bg-hover)' }}
+            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+          >
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><line x1="6" y1="2" x2="6" y2="10" /><line x1="2" y1="6" x2="10" y2="6" /></svg>
           </button>
-          <button title={t('fileTree.refresh')} onClick={handleRefresh} className="flex h-6 w-6 items-center justify-center rounded" style={{ color: 'var(--text-dim)' }} onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')} onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
+          <button
+            type="button"
+            disabled={!root}
+            title={t('fileTree.refresh')}
+            aria-label={t('fileTree.refresh')}
+            onClick={handleRefresh}
+            className="flex h-6 w-6 items-center justify-center rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ color: 'var(--text-dim)' }}
+            onMouseEnter={e => { if (root) e.currentTarget.style.background = 'var(--bg-hover)' }}
+            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+          >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><path d="M13 8a5 5 0 1 1-1.5-3.5" /><polyline points="13,2 13,6 9,6" /></svg>
           </button>
-          <button title={t('fileTree.collapseAll')} onClick={handleCollapseAll} className="flex h-6 w-6 items-center justify-center rounded" style={{ color: 'var(--text-dim)' }} onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')} onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
+          <button
+            type="button"
+            disabled={!root}
+            title={t('fileTree.collapseAll')}
+            aria-label={t('fileTree.collapseAll')}
+            onClick={handleCollapseAll}
+            className="flex h-6 w-6 items-center justify-center rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ color: 'var(--text-dim)' }}
+            onMouseEnter={e => { if (root) e.currentTarget.style.background = 'var(--bg-hover)' }}
+            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+          >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><path d="M4 6h8M4 10h8" /></svg>
           </button>
         </div>
@@ -796,6 +910,7 @@ export function FileTree() {
             onChange={setCreateValue}
             onConfirm={() => { void confirmCreate() }}
             onCancel={cancelCreate}
+            placeholder={t('fileTree.newFilePlaceholder')}
           />
         )}
         {entries.map(entry => (

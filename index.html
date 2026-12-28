@@ -4,21 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self' markedit: 'unsafe-inline' 'unsafe-eval' ws: http://localhost:* https:; img-src 'self' markedit: file: data: blob: https:; connect-src 'self' markedit: ws: http://localhost:* https://api.github.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com;" />
-    <!-- 首屏不阻塞：系统字体先画 UI；Google Fonts 异步加载（弱网/墙内不拖死启动） -->
+    <!-- Google Fonts 改为在 ThemeProvider 中按当前字体预设动态按需注入，避免首屏全量拉取 9 套字族 -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500;600&family=Cascadia+Code:wght@400;600&family=Source+Sans+3:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Source+Code+Pro:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700&display=swap"
-      media="print"
-      onload="this.media='all'"
-    />
-    <noscript>
-      <link
-        rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&display=swap"
-      />
-    </noscript>
     <style>
       /* 与 BrowserWindow.backgroundColor / 默认主题一致，JS 挂载前也不闪白 */
       html, body, #root {

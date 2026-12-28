@@ -2,7 +2,7 @@ import { redo, undo } from '@codemirror/commands';
 import { openSearchPanel } from '@codemirror/search';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getActiveEditorView } from '../../lib/commands';
-import { useT } from '../../lib/i18n';
+import { formatShortcut, useT } from '../../lib/i18n';
 import {
   closeActiveTab,
   createNewDocument,
@@ -41,31 +41,32 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
   const setViewMode = useEditorStore((s) => s.setViewMode);
   const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
   const cycleTheme = useEditorStore((s) => s.cycleTheme);
+  const isElectron = !!window.electronAPI;
+  const platform = window.electronAPI?.platform;
+  const isMac = platform === 'darwin';
+  const isWindows = platform === 'win32';
+
   // 窗口最大化状态监听
   useEffect(() => {
-    if (!window.electronAPI) return;
-    window.electronAPI.isWindowMaximized().then(setIsMaximized);
-    const handler = () => {
-      // resize 事件中轮询最大化状态
-      // 在 frameless 窗口中 Electron 不发送最大化事件到渲染进程
+    const api = window.electronAPI;
+    if (!api) return;
+    api.isWindowMaximized().then(setIsMaximized).catch(() => {});
+    const unsubscribe = api.onWindowMaximizedChange?.(setIsMaximized);
+    return () => {
+      unsubscribe?.();
     };
-    window.addEventListener('resize', handler);
-    return () => window.removeEventListener('resize', handler);
   }, []);
 
-  // 双击标题栏最大化/还原
-  const handleTitleBarDoubleClick = useCallback(() => {
-    if (window.electronAPI) {
-      window.electronAPI.maximizeWindow();
-      setIsMaximized((prev) => !prev);
-    }
+  const syncMaximizedState = useCallback(() => {
+    const api = window.electronAPI;
+    if (!api || typeof api.onWindowMaximizedChange === 'function') return;
+    api.isWindowMaximized().then(setIsMaximized).catch(() => {});
   }, []);
 
   // 窗口控制按钮
   const handleMinimize = () => window.electronAPI?.minimizeWindow();
   const handleMaximize = () => {
-    window.electronAPI?.maximizeWindow();
-    setIsMaximized((prev) => !prev);
+    void window.electronAPI?.maximizeWindow().then(syncMaximizedState);
   };
   const handleClose = () => window.electronAPI?.closeWindow();
 
@@ -281,8 +282,6 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
     setOpenMenu(null);
   };
 
-  const isElectron = !!window.electronAPI;
-
   return (
     <div
       ref={menuRef}
@@ -293,9 +292,9 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
         WebkitAppRegion: 'drag',
       }}
     >
-      {/* Brand mark —— 与主页一致的几何 mark */}
+      {/* Brand mark —— 与主页一致的几何 mark（macOS 为红绿灯预留左侧安全区） */}
       <div
-        className="flex items-center gap-2 pl-3 pr-1 shrink-0"
+        className={`flex items-center gap-2 pr-1 shrink-0 ${isMac ? 'pl-[76px]' : 'pl-3'}`}
         style={{ WebkitAppRegion: 'no-drag' }}
       >
         <span className="relative shrink-0" style={{ width: 18, height: 18 }}>
@@ -310,25 +309,23 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
           className="text-[13px] font-semibold tracking-tight"
           style={{ color: 'var(--text-primary)' }}
         >
-          码记
+          {t('brand.name')}
         </span>
       </div>
 
       {/* Menu items */}
-      <div className="flex items-center h-full px-1 gap-0.5 flex-1 min-w-0">
+      <div className="flex items-center h-full px-1 gap-0.5 shrink-0">
         {menuGroups.map((menu) => {
           const isOpen = openMenu === menu.id;
           const visible = animOpen === menu.id;
           return (
             <div key={menu.id} className="relative" style={{ WebkitAppRegion: 'no-drag' }}>
               <button
+                type="button"
+                data-open={isOpen ? 'true' : undefined}
                 onClick={() => handleMenuClick(menu.id)}
                 onMouseEnter={() => handleMenuHover(menu.id)}
-                className="px-2.5 py-1 rounded-md transition-all duration-100 text-xs whitespace-nowrap"
-                style={{
-                  color: isOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  background: isOpen ? 'var(--bg-hover)' : 'transparent',
-                }}
+                className="titlebar-menu-trigger px-2.5 py-1 rounded-md transition-all duration-100 text-xs whitespace-nowrap"
               >
                 {menu.label}
               </button>
@@ -357,33 +354,20 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
                     ) : (
                       <button
                         key={item.id}
+                        type="button"
                         onClick={() => handleItemClick(item)}
-                        className="w-full flex items-center justify-between px-3 py-1.5 mx-0 text-left text-xs rounded-md transition-colors duration-75"
-                        style={{ color: 'var(--text-primary)' }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = 'var(--accent)';
-                          e.currentTarget.style.color = 'var(--accent-contrast)';
-                          const sc = e.currentTarget.querySelector('[data-sc]') as HTMLElement | null;
-                          if (sc) sc.style.color = 'var(--accent-contrast)';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = 'transparent';
-                          e.currentTarget.style.color = 'var(--text-primary)';
-                          const sc = e.currentTarget.querySelector('[data-sc]') as HTMLElement | null;
-                          if (sc) sc.style.color = 'var(--text-dim)';
-                        }}
+                        className="titlebar-dropdown-item w-full flex items-center justify-between px-3 py-1.5 mx-0 text-left text-xs rounded-md transition-colors duration-75"
                       >
                         <span>{item.label}</span>
                         {item.shortcut && (
                           <span
                             data-sc
                             style={{
-                              color: 'var(--text-dim)',
                               fontSize: '11px',
                               marginLeft: '24px',
                             }}
                           >
-                            {item.shortcut}
+                            {formatShortcut(item.shortcut)}
                           </span>
                         )}
                       </button>
@@ -396,19 +380,21 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
         })}
       </div>
 
-      {/* Window control buttons — Electron frameless (Windows) */}
-      {isElectron && (
+      {/* 空白拖拽区 —— 由系统原生响应拖拽与双击最大化/还原 */}
+      <div className="flex-1 h-full min-w-4" />
+
+      {/* Window control buttons — Electron frameless (Windows only) */}
+      {isElectron && isWindows && (
         <div
           className="flex items-center h-full shrink-0"
           style={{ WebkitAppRegion: 'no-drag' }}
-          onDoubleClick={handleTitleBarDoubleClick}
         >
           <button
+            type="button"
+            title={t('window.minimize')}
+            aria-label={t('window.minimize')}
             onClick={handleMinimize}
-            className="flex items-center justify-center w-[46px] h-full transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+            className="titlebar-win-btn flex items-center justify-center w-[46px] h-full transition-colors"
           >
             <svg
               width="10"
@@ -422,11 +408,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
             </svg>
           </button>
           <button
+            type="button"
+            title={isMaximized ? t('window.restore') : t('window.maximize')}
+            aria-label={isMaximized ? t('window.restore') : t('window.maximize')}
             onClick={handleMaximize}
-            className="flex items-center justify-center w-[46px] h-full transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+            className="titlebar-win-btn flex items-center justify-center w-[46px] h-full transition-colors"
           >
             {isMaximized ? (
               <svg
@@ -454,17 +440,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
             )}
           </button>
           <button
+            type="button"
+            title={t('window.close')}
+            aria-label={t('window.close')}
             onClick={handleClose}
-            className="flex items-center justify-center w-[46px] h-full transition-colors"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = '#e05050';
-              e.currentTarget.style.color = '#ffffff';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'transparent';
-              e.currentTarget.style.color = 'var(--text-secondary)';
-            }}
+            className="titlebar-win-btn titlebar-win-close flex items-center justify-center w-[46px] h-full transition-colors"
           >
             <svg
               width="10"

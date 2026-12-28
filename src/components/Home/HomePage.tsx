@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { createNewDocument, openFileFromDialog, openFolderFromDialog, openRecentFile, openRecentFolder } from '../../lib/workspaceActions'
-import { useT } from '../../lib/i18n'
+import { formatShortcut, useT } from '../../lib/i18n'
 import { useEditorStore } from '../../stores/editorStore'
 
 interface Props {
@@ -113,7 +113,7 @@ export function HomePage({ onOpenCommandPalette }: Props) {
             <QuickAction
               title={t('home.openFolder')}
               description={t('home.openFolderDesc')}
-              shortcut="Ctrl+Shift+O"
+              shortcut={formatShortcut('Ctrl+Shift+O')}
               onClick={() => { void openFolderFromDialog() }}
             >
               <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2l1.5 2h5.5A1.5 1.5 0 0 1 14 6.5v5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z" /></svg>
@@ -121,7 +121,7 @@ export function HomePage({ onOpenCommandPalette }: Props) {
             <QuickAction
               title={t('home.openFile')}
               description={t('home.openFileDesc')}
-              shortcut="Ctrl+O"
+              shortcut={formatShortcut('Ctrl+O')}
               onClick={() => { void openFileFromDialog() }}
             >
               <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 2.5A1.5 1.5 0 0 1 4.5 1h5l4 4v8.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 3 14.5z" /><polyline points="9.5,1 9.5,5 13.5,5" /></svg>
@@ -129,7 +129,7 @@ export function HomePage({ onOpenCommandPalette }: Props) {
             <QuickAction
               title={t('home.newDocument')}
               description={t('home.newDocumentDesc')}
-              shortcut="Ctrl+N"
+              shortcut={formatShortcut('Ctrl+N')}
               onClick={() => { void createNewDocument() }}
             >
               <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M3 2.5A1.5 1.5 0 0 1 4.5 1h7A1.5 1.5 0 0 1 13 2.5v11a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5z" /><line x1="8" y1="5" x2="8" y2="11" /><line x1="5" y1="8" x2="11" y2="8" /></svg>
@@ -137,7 +137,7 @@ export function HomePage({ onOpenCommandPalette }: Props) {
             <QuickAction
               title={t('home.commandPalette')}
               description={t('home.commandPaletteDesc')}
-              shortcut="Ctrl+Shift+P"
+              shortcut={formatShortcut('Ctrl+Shift+P')}
               onClick={onOpenCommandPalette}
             >
               <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M2.5 4.5 6 8l-3.5 3.5" /><line x1="7.5" y1="11.5" x2="13.5" y2="11.5" /></svg>
@@ -146,7 +146,7 @@ export function HomePage({ onOpenCommandPalette }: Props) {
         </div>
 
         {/* ——— 右列：最近记录 ——— */}
-        <div className="flex flex-col justify-center border-l pl-10" style={{ borderColor: 'var(--border-light)' }}>
+        <div className="flex flex-col justify-center border-t pt-8 md:border-t-0 md:pt-0 md:border-l md:pl-10" style={{ borderColor: 'var(--border-light)' }}>
           <div className="space-y-8">
             <RecentList title={t('home.recentFiles')} emptyText={t('home.noRecentFiles')} items={recentFiles.slice(0, 5)} onOpen={(path) => { void openRecentFile(path) }} />
             <RecentList title={t('home.recentFolders')} emptyText={t('home.noRecentFolders')} items={recentFolders.slice(0, 5)} onOpen={openRecentFolder} />

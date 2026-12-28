@@ -20,7 +20,10 @@ export function UpdateToast() {
     status === 'error' ? '#ef4444' : status === 'ready' ? '#22c55e' : 'var(--accent)'
 
   return (
-    <div className="fixed right-4 bottom-10 z-[71] w-[min(360px,calc(100vw-2rem))] pointer-events-none">
+    <div
+      data-update-toast
+      className="fixed right-4 bottom-10 z-[71] w-[min(360px,calc(100vw-2rem))] pointer-events-none"
+    >
       <div
         className="pointer-events-auto rounded-lg border px-3.5 py-3 shadow-xl transition-all"
         style={{
@@ -169,7 +172,7 @@ export function UpdateToast() {
             style={{ color: 'var(--text-dim)' }}
             onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-            aria-label="Dismiss"
+            aria-label={t('toast.dismiss')}
           >
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
               <line x1="2" y1="2" x2="8" y2="8" />

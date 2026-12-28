@@ -2,7 +2,7 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import {
   crosshairCursor,
   drawSelection,
@@ -13,7 +13,7 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { warmEditorTheme, warmSyntaxHighlight } from '../../lib/cm6Theme';
 import { removeActiveEditorView, setActiveEditorView } from '../../lib/commands';
 import { getFont } from '../../lib/editorFonts';
@@ -30,14 +30,34 @@ import { useImageHandler } from './ImageDropHandler';
 function buildEditorContextMenu(registry: PluginRegistry): ContextMenuItem[] {
   return registry.getContextMenuItems();
 }
+
+const themeCompartment = new Compartment();
+const pluginExtensionsCompartment = new Compartment();
+
+/** 语言支持 + 插件扩展（装入 Compartment，可原地热更新） */
+function buildPluginExtensions(docPath: string, registry: PluginRegistry): Extension[] {
+  const fileLang = registry.getFileLanguage(docPath);
+  return [
+    fileLang ??
+      markdown({
+        base: markdownLanguage,
+        codeLanguages: registry.getCodeParser(),
+      }),
+    ...registry.getAllExtensions(),
+  ];
+}
+
 interface Props {
   docPath: string;
   onScrollChange?: (ratio: number) => void;
+  scrollToRatioRef?: MutableRefObject<((ratio: number) => void) | null>;
 }
 
-export function EditorWrapper({ docPath, onScrollChange }: Props) {
+export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Props) {
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const isSyncingFromExternalRef = useRef(false);
+  const syncReleaseRafRef = useRef<number | null>(null);
   const updateContent = useWorkspaceStore((s) => s.updateContent);
   const root = useWorkspaceStore((s) => s.root);
   const tab = useWorkspaceStore((s) => s.openTabs.find((t) => t.path === docPath));
@@ -47,7 +67,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
   const setFontSize = useEditorStore((s) => s.setFontSize);
   const registry = usePlugins();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; view: EditorView } | null>(null);
-  const [formatBar, setFormatBar] = useState<{ top: number; left: number; view: EditorView } | null>(null);
+  const [formatBar, setFormatBar] = useState<{ top: number; bottom: number; left: number; view: EditorView } | null>(null);
 
   // 在光标位置插入文本
   const onInsertAtCursor = useCallback((text: string) => {
@@ -76,9 +96,6 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
     if (viewRef.current) {
       viewRef.current.destroy();
     }
-
-    // 检测文件扩展名，代码文件使用对应语言高亮，否则按 Markdown 处理
-    const fileLang = registry.getFileLanguage(docPath);
 
     const extensions = [
       lineNumbers(),
@@ -128,15 +145,9 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
           },
         },
       ]),
-      // 代码文件 → 使用对应语言的全文高亮；Markdown/其他 → 使用 Markdown + 代码块高亮
-      fileLang ??
-        markdown({
-          base: markdownLanguage,
-          codeLanguages: registry.getCodeParser(),
-        }),
-      // 从插件注册表收集扩展
-      ...registry.getAllExtensions(),
-      warmEditorTheme,
+      // 语言支持 + 插件扩展 / 主题放入 Compartment，可在不重建 EditorView 的前提下热更新
+      pluginExtensionsCompartment.of(buildPluginExtensions(docPath, registry)),
+      themeCompartment.of(warmEditorTheme),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const content = update.state.doc.toString();
@@ -152,10 +163,10 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
               const view = update.view;
               const coords = view.coordsAtPos(sel.from);
               if (coords) {
-                const domRect = view.dom.getBoundingClientRect();
                 setFormatBar({
-                  top: domRect.top + coords.top,
-                  left: domRect.left + coords.left,
+                  top: coords.top,
+                  bottom: coords.bottom,
+                  left: coords.left,
                   view,
                 });
               }
@@ -187,7 +198,23 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
       view.destroy();
       viewRef.current = null;
     };
-  }, [docPath, theme, registry.version]);
+  }, [docPath]);
+
+  // 主题变更 → 原地热更新主题 Compartment（保留撤销栈、光标与选区）
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: themeCompartment.reconfigure(warmEditorTheme) });
+  }, [theme]);
+
+  // 插件启用/禁用或插件变更 → 原地热更新语言支持与插件扩展
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: pluginExtensionsCompartment.reconfigure(buildPluginExtensions(docPath, registry)),
+    });
+  }, [docPath, registry.version]);
 
   // 同步外部内容变更到编辑器
   useEffect(() => {
@@ -203,9 +230,12 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
   // 注册 Electron 菜单保存事件 → 统一走 workspaceActions
   useEffect(() => {
     if (!window.electronAPI) return;
-    window.electronAPI.onMenuSave(() => {
+    const unsubscribe = window.electronAPI.onMenuSave(() => {
       void saveActiveTab();
     });
+    return () => {
+      unsubscribe?.();
+    };
   }, []);
 
   // Ctrl+S 保存
@@ -220,30 +250,52 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
-  // 滚动位置同步 — rAF 轮询检测滚动变化
+  // 滚动位置同步：scroll 事件上报（不再每帧 rAF 轮询）
   useEffect(() => {
-    if (!onScrollChange) return;
-    if (!editorRef.current) return;
+    const view = viewRef.current;
+    if (!view) return;
+    const scroller = view.scrollDOM;
 
-    const scroller = editorRef.current.querySelector('.cm-scroller') as HTMLElement | null;
-    if (!scroller) return;
-
-    let lastTop = scroller.scrollTop;
-    let rafId: number;
-
-    const poll = () => {
-      const currentTop = scroller.scrollTop;
-      if (currentTop !== lastTop) {
-        lastTop = currentTop;
-        const max = scroller.scrollHeight - scroller.clientHeight;
-        if (max > 0) onScrollChange(currentTop / max);
-      }
-      rafId = requestAnimationFrame(poll);
+    const onScroll = () => {
+      setFormatBar((prev) => (prev ? null : prev));
+      if (isSyncingFromExternalRef.current) return;
+      if (!onScrollChange) return;
+      const max = scroller.scrollHeight - scroller.clientHeight;
+      if (max > 0) onScrollChange(scroller.scrollTop / max);
     };
-    rafId = requestAnimationFrame(poll);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [onScrollChange, docPath]);
 
-    return () => cancelAnimationFrame(rafId);
-  }, [onScrollChange, docPath, registry.version]);
+  // 暴露设置滚动比例的回调（供父级双向滚动同步使用，带防回环锁）
+  useEffect(() => {
+    if (!scrollToRatioRef) return;
+    scrollToRatioRef.current = (ratio: number) => {
+      const view = viewRef.current;
+      if (!view) return;
+      const scroller = view.scrollDOM;
+      const max = scroller.scrollHeight - scroller.clientHeight;
+      if (max <= 0) return;
+      const clamped = Math.max(0, Math.min(1, ratio));
+      isSyncingFromExternalRef.current = true;
+      scroller.scrollTop = clamped * max;
+      if (syncReleaseRafRef.current !== null) {
+        cancelAnimationFrame(syncReleaseRafRef.current);
+      }
+      syncReleaseRafRef.current = requestAnimationFrame(() => {
+        isSyncingFromExternalRef.current = false;
+        syncReleaseRafRef.current = null;
+      });
+    };
+    return () => {
+      if (scrollToRatioRef.current) scrollToRatioRef.current = null;
+      if (syncReleaseRafRef.current !== null) {
+        cancelAnimationFrame(syncReleaseRafRef.current);
+        syncReleaseRafRef.current = null;
+      }
+      isSyncingFromExternalRef.current = false;
+    };
+  }, [scrollToRatioRef, docPath]);
 
   // 切换字体时直接应用到编辑器 DOM（使用 !important 覆盖 CM6 内部样式）
   // 依赖项与 init effect 保持一致，确保 EditorView 重建后重新应用字体 + 字号
@@ -261,7 +313,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
     if (view.contentDOM) {
       view.contentDOM.style.setProperty('font-size', `${fontSize}px`, 'important');
     }
-  }, [font, docPath, theme, registry.version, fontSize]);
+  }, [font, docPath, fontSize]);
 
   // 监听图片双击事件
   useEffect(() => {
@@ -299,14 +351,17 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
     const el = editorRef.current;
     if (!el) return;
     const handler = (e: MouseEvent) => {
-      e.preventDefault();
       const view = viewRef.current;
       if (!view) return;
+      // 没有外置插件菜单项时放行系统/浏览器原生菜单
+      const items = buildEditorContextMenu(registry);
+      if (items.length === 0) return;
+      e.preventDefault();
       setCtxMenu({ x: e.clientX, y: e.clientY, view });
     };
     el.addEventListener('contextmenu', handler);
     return () => el.removeEventListener('contextmenu', handler);
-  }, []);
+  }, [registry]);
 
   // Ctrl + 鼠标滚轮 → 调整字号
   useEffect(() => {
@@ -324,7 +379,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
     };
     el.addEventListener('wheel', handler, { passive: false });
     return () => el.removeEventListener('wheel', handler);
-  }, [fontSize, setFontSize, docPath,registry.version]);
+  }, [fontSize, setFontSize, docPath]);
 
   // 构建 MD 语法插入 + 插件右键菜单项
   const editorCtxItems: ContextMenuItem[] = ctxMenu ? buildEditorContextMenu(registry) : [];
@@ -332,7 +387,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
   return (
     <>
       <div ref={editorRef} className="h-full w-full" />
-      {ctxMenu && (
+      {ctxMenu && editorCtxItems.length > 0 && (
         <ContextMenu
           x={ctxMenu.x}
           y={ctxMenu.y}
@@ -344,6 +399,7 @@ export function EditorWrapper({ docPath, onScrollChange }: Props) {
         <FormatToolbar
           view={formatBar.view}
           top={formatBar.top}
+          bottom={formatBar.bottom}
           left={formatBar.left}
           onClose={() => setFormatBar(null)}
         />

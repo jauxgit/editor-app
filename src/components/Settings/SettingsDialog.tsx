@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { editorFonts } from '../../lib/editorFonts';
 import { editorThemes } from '../../lib/editorThemes';
 import { highlightThemes } from '../../lib/highlightThemes';
@@ -12,10 +12,32 @@ interface Props {
 
 type SettingsTab = 'editor' | 'theme' | 'language';
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.getClientRects().length > 0 && el.getAttribute('aria-disabled') !== 'true',
+  );
+}
+
 export function SettingsDialog({ isOpen, onClose }: Props) {
   const t = useT();
+  const [rendered, setRendered] = useState(isOpen);
   const [visible, setVisible] = useState(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>('editor');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  if (isOpen && !rendered) {
+    setRendered(true);
+  }
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const theme = useEditorStore((s) => s.theme);
   const setTheme = useEditorStore((s) => s.setTheme);
@@ -31,22 +53,69 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
   const autoSaveDelay = useEditorStore((s) => s.autoSaveDelay);
   const setAutoSaveDelay = useEditorStore((s) => s.setAutoSaveDelay);
 
-  // 开启动画
-  // ESC 关闭
+  // 进退场动画：关闭时延后 200ms 卸载 DOM，快速重开自动取消旧定时器
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => setVisible(true));
-    } else {
-      setVisible(false);
+      const raf = requestAnimationFrame(() => setVisible(true));
+      return () => cancelAnimationFrame(raf);
     }
+    if (!rendered) return;
+    const raf = requestAnimationFrame(() => setVisible(false));
+    const timer = window.setTimeout(() => setRendered(false), 200);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, rendered]);
+
+  // 仅在弹窗打开时监听 ESC、限制 Tab 焦点陷阱并在关闭时恢复触发点焦点
+  useEffect(() => {
+    if (!isOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const raf = requestAnimationFrame(() => {
+      const focusables = getFocusableElements(dialogRef.current);
+      (focusables[0] ?? dialogRef.current)?.focus();
+    });
+
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusableElements(dialogRef.current);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !dialogRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialogRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', handler);
+      const prev = previousFocusRef.current;
+      if (prev && prev.isConnected) {
+        requestAnimationFrame(() => prev.focus());
+      }
+    };
+  }, [isOpen]);
 
-  if (!isOpen) return null;
+  if (!rendered) return null;
 
 
   return (
@@ -54,10 +123,16 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
       className="fixed inset-0 z-50 flex items-center justify-center transition-all duration-200"
       style={{
         background: visible ? 'rgba(10,8,5,0.5)' : 'rgba(10,8,5,0)',
+        pointerEvents: isOpen ? 'auto' : 'none',
       }}
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-dialog-title"
+        tabIndex={-1}
         className={`w-full max-w-lg rounded-2xl border overflow-hidden transition-all duration-200 ${visible ? 'mark-ping' : ''}`}
         style={{
           background: 'var(--bg-elevated)',
@@ -74,8 +149,10 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
           className="flex items-center justify-between px-5 py-4 border-b"
           style={{ borderColor: 'var(--border)' }}
         >
-          <h2 className="text-[15px] font-semibold tracking-tight">{t('settings.title')}</h2>
+          <h2 id="settings-dialog-title" className="text-[15px] font-semibold tracking-tight">{t('settings.title')}</h2>
           <button
+            type="button"
+            aria-label={t('about.close')}
             onClick={onClose}
             className="flex items-center justify-center w-6 h-6 rounded transition-colors"
             style={{ color: 'var(--text-dim)' }}
@@ -99,12 +176,16 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
 
         {/* Tabs */}
         <div
+          role="tablist"
           className="flex items-stretch border-b shrink-0 px-4"
           style={{ borderColor: 'var(--border)' }}
         >
           {(['editor', 'theme', 'language'] as SettingsTab[]).map((tab) => (
             <button
               key={tab}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab}
               onClick={() => setActiveTab(tab)}
               className="relative px-4 py-2.5 text-xs font-medium transition-colors"
               style={{
@@ -184,25 +265,30 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
               </div>
 
               {/* Auto save */}
-              <div>
-                <label
-                  className="flex items-center gap-2 cursor-pointer"
+              <div className="flex items-center gap-2.5">
+                <button
+                  id="settings-autosave-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked={autoSave}
+                  aria-label={t('settings.autoSave')}
                   onClick={() => useEditorStore.getState().setAutoSave(!autoSave)}
+                  className="w-8 h-4 rounded-full transition-colors relative shrink-0 cursor-pointer"
+                  style={{
+                    background: autoSave ? 'var(--accent)' : 'var(--border)',
+                  }}
                 >
-                  <div
-                    className="w-8 h-4 rounded-full transition-colors relative"
-                    style={{
-                      background: autoSave ? 'var(--accent)' : 'var(--border)',
-                    }}
-                  >
-                    <div
-                      className="w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all"
-                      style={{ left: autoSave ? '18px' : '2px' }}
-                    />
-                  </div>
-                  <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {t('settings.autoSave')}
-                  </span>
+                  <span
+                    className="w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all block"
+                    style={{ left: autoSave ? '18px' : '2px' }}
+                  />
+                </button>
+                <label
+                  htmlFor="settings-autosave-switch"
+                  className="text-xs font-medium cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {t('settings.autoSave')}
                 </label>
               </div>
 
@@ -262,7 +348,7 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
                       >
                         <path d={th.iconPath} />
                       </svg>
-                      <span className="truncate">{th.name}</span>
+                      <span className="truncate">{t(`editorTheme.${th.id}`)}</span>
                     </button>
                   ))}
                 </div>

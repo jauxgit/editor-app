@@ -1,4 +1,14 @@
 import type { Root, Element, Properties } from 'hast'
+import { translate, type Lang } from './i18n'
+
+function getCurrentDocLang(): Lang {
+  if (typeof document !== 'undefined') {
+    const langAttr = document.documentElement.lang.toLowerCase()
+    if (langAttr.startsWith('zh')) return 'zh'
+    if (langAttr.startsWith('en')) return 'en'
+  }
+  return 'en'
+}
 
 const LANGUAGE_NAMES: Record<string, string> = {
   javascript: 'JavaScript', js: 'JavaScript',
@@ -80,8 +90,9 @@ export function rehypeMarkExplicitLanguage() {
 }
 
 /** 在 rehypeHighlight 之后运行：给有语言标记的 `<pre>` 添加语言标签 + 复制按钮 */
-export function rehypeCodeLabels() {
+export function rehypeCodeLabels(options?: { copyLabel?: string; lang?: Lang }) {
   return function (tree: Root) {
+    const copyTitle = options?.copyLabel ?? translate(options?.lang ?? getCurrentDocLang(), 'code.copy')
     visitElement(tree as unknown as Element, (node: Element, index: number, parent: Element) => {
       if (node.tagName !== 'pre') return
       const props = node.properties as Record<string, unknown> | undefined
@@ -115,7 +126,8 @@ export function rehypeCodeLabels() {
                 tagName: 'button',
                 properties: {
                   className: ['code-copy-btn'],
-                  title: 'Copy code',
+                  title: copyTitle,
+                  ariaLabel: copyTitle,
                 },
                 children: [{
                   type: 'element',
