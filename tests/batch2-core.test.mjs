@@ -164,7 +164,7 @@ main.registerCustomProtocol();
 
 // ===== 通用辅助 =====
 
-const trustedEvent = (url = 'markedit:///index.html') => ({
+const trustedEvent = (url = 'markedit://app/index.html') => ({
   senderFrame: { url },
   sender: { id: 1 },
 });
@@ -210,34 +210,37 @@ test('markedit protocol decodes spaces/CJK and blocks traversal/unknown hosts', 
   const handler = protocolHandler();
   assert.ok(handler, 'markedit protocol handler must be registered');
 
-  const root = await handler({ url: 'markedit:///index.html' });
+  const root = await handler({ url: 'markedit://app/index.html' });
   assert.equal(root.status, 200);
   assert.match(await root.text(), /root/);
 
-  const slash = await handler({ url: 'markedit:///' });
+  const slash = await handler({ url: 'markedit://app/' });
   assert.equal(slash.status, 200);
 
-  const cjk = await handler({ url: 'markedit:///%E4%B8%AD%E6%96%87%20%E9%A1%B5%E9%9D%A2.html' });
+  const cjk = await handler({ url: 'markedit://app/%E4%B8%AD%E6%96%87%20%E9%A1%B5%E9%9D%A2.html' });
   assert.equal(cjk.status, 200);
   assert.match(await cjk.text(), /cjk/);
   assert.equal(cjk.headers.get('content-type'), 'text/html');
 
-  const badEncoding = await handler({ url: 'markedit:///%E0%A4%A' });
+  const badEncoding = await handler({ url: 'markedit://app/%E0%A4%A' });
   assert.equal(badEncoding.status, 400);
 
   // WHATWG URL 会先把 %2e%2e 规范化为 /secret.txt（仍受限于 distDir，不能越界），
   // 而编码的斜杠会保留 `..` 段并触发显式拒绝。
-  const dotSegment = await handler({ url: 'markedit:///%2e%2e/secret.txt' });
+  const dotSegment = await handler({ url: 'markedit://app/%2e%2e/secret.txt' });
   assert.ok([403, 404].includes(dotSegment.status));
   assert.equal((await dotSegment.text()).includes('top-secret'), false);
 
-  const encodedSlashTraversal = await handler({ url: 'markedit:///a%2f..%2fsecret.txt' });
+  const encodedSlashTraversal = await handler({ url: 'markedit://app/a%2f..%2fsecret.txt' });
   assert.equal(encodedSlashTraversal.status, 403);
 
   const unknownHost = await handler({ url: 'markedit://evil.example/index.html' });
   assert.equal(unknownHost.status, 403);
 
-  const missing = await handler({ url: 'markedit:///missing.html' });
+  const bareHost = await handler({ url: 'markedit:///index.html' });
+  assert.equal(bareHost.status, 403);
+
+  const missing = await handler({ url: 'markedit://app/missing.html' });
   assert.equal(missing.status, 404);
 });
 
