@@ -17,9 +17,13 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { warmEditorTheme, warmSyntaxHighlight } from '../../lib/cm6Theme';
 import { removeActiveEditorView, setActiveEditorView } from '../../lib/commands';
 import {
+  applyLineEnding,
+  detectLineEnding,
+  normalizeToLf,
   registerActiveEditorAdapter,
   unregisterActiveEditorAdapter,
   type ActiveEditorAdapter,
+  type LineEnding,
 } from '../../lib/editorAdapter';
 import { getFont } from '../../lib/editorFonts';
 import { extractFenceLanguages } from '../../lib/markdown';
@@ -81,17 +85,23 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
   const [formatBar, setFormatBar] = useState<{ top: number; bottom: number; left: number; view: EditorView } | null>(null);
   const pendingEditRef = useRef<{ path: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const isApplyingExternalRef = useRef(false);
+  const hasUserEditedRef = useRef(false);
+  const lineEndingRef = useRef<LineEnding>('\n');
+  const lastSyncedContentRef = useRef<string | null>(null);
 
   // 将尚未落入 store 的防抖编辑立即同步（切换文档 / 失焦 / 卸载 / 保存前）
   const flushPendingEdit = useCallback(
-    (view?: EditorView | null) => {
+    (view?: EditorView | null): string | null => {
       const pending = pendingEditRef.current;
-      if (!pending) return;
+      if (!pending) return null;
       clearTimeout(pending.timer);
       pendingEditRef.current = null;
       const target = view ?? viewRef.current;
-      if (!target) return;
-      updateContent(pending.path, target.state.doc.toString());
+      if (!target) return null;
+      const next = applyLineEnding(target.state.doc.toString(), lineEndingRef.current);
+      lastSyncedContentRef.current = next;
+      updateContent(pending.path, next);
+      return next;
     },
     [updateContent],
   );
@@ -190,6 +200,7 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
       themeCompartment.of(warmEditorTheme),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !isApplyingExternalRef.current) {
+          hasUserEditedRef.current = true;
           markDirty(docPath);
           if (pendingEditRef.current) clearTimeout(pendingEditRef.current.timer);
           const view = update.view;
@@ -197,7 +208,9 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
             path: docPath,
             timer: setTimeout(() => {
               pendingEditRef.current = null;
-              updateContent(docPath, view.state.doc.toString());
+              const next = applyLineEnding(view.state.doc.toString(), lineEndingRef.current);
+              lastSyncedContentRef.current = next;
+              updateContent(docPath, next);
             }, EDIT_DEBOUNCE_MS),
           };
         }
@@ -234,6 +247,10 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
       }),
     ];
 
+    hasUserEditedRef.current = false;
+    lineEndingRef.current = detectLineEnding(tab.savedContent || tab.content);
+    lastSyncedContentRef.current = tab.content;
+
     const state = EditorState.create({
       doc: tab.content,
       extensions,
@@ -250,7 +267,21 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
     const adapter: ActiveEditorAdapter = {
       kind: 'cm6',
       docPath,
-      getMarkdown: () => view.state.doc.toString(),
+      getMarkdown: () => {
+        if (pendingEditRef.current) {
+          const flushed = flushPendingEdit(view);
+          if (flushed !== null) return flushed;
+        }
+        if (hasUserEditedRef.current) {
+          const next = applyLineEnding(view.state.doc.toString(), lineEndingRef.current);
+          lastSyncedContentRef.current = next;
+          return next;
+        }
+        return (
+          useWorkspaceStore.getState().openTabs.find((x) => x.path === docPath)?.content ??
+          applyLineEnding(view.state.doc.toString(), lineEndingRef.current)
+        );
+      },
       focus: () => view.focus(),
       undo: () => undo(view),
       redo: () => redo(view),
@@ -351,17 +382,29 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
     });
   }, [docPath, registry.version]);
 
-  // 同步外部内容变更到编辑器
+  // 保存落盘后刷新干净基线（与外部内容同步拆分，避免首字 markDirty 触发重刷吞掉用户输入）
+  useEffect(() => {
+    if (!tab || tab.isDirty || pendingEditRef.current) return;
+    hasUserEditedRef.current = false;
+    lineEndingRef.current = detectLineEnding(tab.savedContent || tab.content);
+  }, [tab?.isDirty, tab?.savedContent]);
+
+  // 同步外部内容变更到编辑器（仅响应 tab.content 真正来自外部的变化）
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !tab) return;
+    if (!view || !tab || tab.content === undefined) return;
+    if (pendingEditRef.current || tab.content === lastSyncedContentRef.current) return;
+    lastSyncedContentRef.current = tab.content;
     const current = view.state.doc.toString();
-    if (tab.content !== current && tab.content !== undefined) {
+    const incomingLf = normalizeToLf(tab.content);
+    if (incomingLf !== current) {
       // 外部同步不视为用户编辑，避免误标脏
+      lineEndingRef.current = detectLineEnding(tab.savedContent || tab.content);
+      hasUserEditedRef.current = false;
       isApplyingExternalRef.current = true;
       try {
         view.dispatch({
-          changes: { from: 0, to: current.length, insert: tab.content },
+          changes: { from: 0, to: current.length, insert: incomingLf },
         });
       } finally {
         isApplyingExternalRef.current = false;

@@ -14,6 +14,8 @@ import Image from '@tiptap/extension-image';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import { Placeholder } from '@tiptap/extensions';
+import { isHistoryTransaction } from '@tiptap/pm/history';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { selectedRect } from '@tiptap/pm/tables';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -28,9 +30,12 @@ import {
 import StarterKit from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
 import {
+  applyLineEnding,
+  detectLineEnding,
   registerActiveEditorAdapter,
   unregisterActiveEditorAdapter,
   type ActiveEditorAdapter,
+  type LineEnding,
   type TocItem,
 } from '../../lib/editorAdapter';
 import { getFont } from '../../lib/editorFonts';
@@ -568,6 +573,10 @@ export function MarkdownRichEditor({
 
   const isSyncingExternalRef = useRef(false);
   const hasUserEditedRef = useRef(false);
+  const wasCleanOnLoadRef = useRef(true);
+  const cleanDocRef = useRef<ProseMirrorNode | null>(null);
+  const cleanSavedContentRef = useRef<string | null>(null);
+  const lineEndingRef = useRef<LineEnding>('\n');
   const lastFlushedMdRef = useRef<string | null>(null);
   const loadedDocPathRef = useRef<string | null>(null);
   const pendingEditRef = useRef<{ path: string; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -599,7 +608,7 @@ export function MarkdownRichEditor({
       if (!target) {
         return useWorkspaceStore.getState().openTabs.find((x) => x.path === currentPath)?.content ?? '';
       }
-      const md = tiptapDocToMarkdown(target.getJSON());
+      const md = applyLineEnding(tiptapDocToMarkdown(target.getJSON()), lineEndingRef.current);
       if (hasUserEditedRef.current || pending) {
         lastFlushedMdRef.current = md;
         updateContent(currentPath, md);
@@ -659,6 +668,7 @@ export function MarkdownRichEditor({
       extensions: [
         StarterKit.configure({
           codeBlock: false,
+          trailingNode: false,
           link: {
             openOnClick: false,
             autolink: true,
@@ -704,18 +714,45 @@ export function MarkdownRichEditor({
           return Array.from(files).some((file) => file.type.startsWith('image/'));
         },
       },
-      onUpdate: ({ editor: ed }) => {
+      onUpdate: ({ editor: ed, transaction }) => {
         setDocRev((r) => r + 1);
         if (isSyncingExternalRef.current) return;
-        hasUserEditedRef.current = true;
+        const isHistoryTx = isHistoryTransaction(transaction);
+        if (transaction.getMeta('addToHistory') === false && !isHistoryTx) {
+          if (!hasUserEditedRef.current) {
+            cleanDocRef.current = ed.state.doc;
+          }
+          return;
+        }
         const activePath = docPathRef.current;
+        // 用户撤回至打开/保存时的干净文档基线（且 savedContent 未被期间的异步写盘推进）→ 恢复原始原文并清掉脏状态
+        if (wasCleanOnLoadRef.current && cleanDocRef.current && ed.state.doc.eq(cleanDocRef.current)) {
+          const activeTab = useWorkspaceStore.getState().openTabs.find((x) => x.path === activePath);
+          if (activeTab && !activeTab.isUntitled && activeTab.savedContent === cleanSavedContentRef.current) {
+            if (pendingEditRef.current) {
+              clearTimeout(pendingEditRef.current.timer);
+              pendingEditRef.current = null;
+            }
+            hasUserEditedRef.current = false;
+            lastFlushedMdRef.current = activeTab.savedContent;
+            updateContent(activePath, activeTab.savedContent);
+            syncToc(ed);
+            updateOverlays(ed);
+            return;
+          }
+          // 若期间已有异步保存推进了 savedContent，则旧基线失效，继续走正常标脏流程
+          cleanDocRef.current = null;
+          cleanSavedContentRef.current = null;
+          wasCleanOnLoadRef.current = false;
+        }
+        hasUserEditedRef.current = true;
         markDirty(activePath);
         if (pendingEditRef.current) clearTimeout(pendingEditRef.current.timer);
         pendingEditRef.current = {
           path: activePath,
           timer: setTimeout(() => {
             pendingEditRef.current = null;
-            const md = tiptapDocToMarkdown(ed.getJSON());
+            const md = applyLineEnding(tiptapDocToMarkdown(ed.getJSON()), lineEndingRef.current);
             lastFlushedMdRef.current = md;
             updateContent(activePath, md);
           }, EDIT_DEBOUNCE_MS),
@@ -750,23 +787,45 @@ export function MarkdownRichEditor({
       loadedDocPathRef.current = docPath;
       lastFlushedMdRef.current = tab.content;
       hasUserEditedRef.current = false;
+      wasCleanOnLoadRef.current = !tab.isDirty;
+      cleanDocRef.current = !tab.isDirty ? editor.state.doc : null;
+      cleanSavedContentRef.current = !tab.isDirty ? tab.savedContent : null;
+      lineEndingRef.current = detectLineEnding(tab.savedContent || tab.content);
       const raf = requestAnimationFrame(() => syncToc(editor));
       return () => cancelAnimationFrame(raf);
+    }
+    // 保存落盘后标签变为干净态，同步刷新干净基线；若写盘期间继续编辑导致 savedContent 推进但当前仍脏/有 pending，立即使旧基线失效
+    if (!tab.isDirty && !pendingEditRef.current && tab.content === lastFlushedMdRef.current) {
+      cleanDocRef.current = editor.state.doc;
+      cleanSavedContentRef.current = tab.savedContent;
+      wasCleanOnLoadRef.current = true;
+      hasUserEditedRef.current = false;
+      lineEndingRef.current = detectLineEnding(tab.savedContent || tab.content);
+      return;
+    }
+    if (cleanSavedContentRef.current !== null && tab.savedContent !== cleanSavedContentRef.current) {
+      cleanDocRef.current = null;
+      cleanSavedContentRef.current = null;
+      wasCleanOnLoadRef.current = false;
     }
     if (tab.content === lastFlushedMdRef.current) return;
     lastFlushedMdRef.current = tab.content;
     hasUserEditedRef.current = false;
+    wasCleanOnLoadRef.current = !tab.isDirty;
+    lineEndingRef.current = detectLineEnding(tab.savedContent || tab.content);
     isSyncingExternalRef.current = true;
     try {
       editor.commands.setContent(markdownToTiptapDoc(tab.content, convertCtxRef.current), {
         emitUpdate: false,
       });
+      cleanDocRef.current = !tab.isDirty ? editor.state.doc : null;
+      cleanSavedContentRef.current = !tab.isDirty ? tab.savedContent : null;
     } finally {
       isSyncingExternalRef.current = false;
     }
     const raf = requestAnimationFrame(() => syncToc(editor));
     return () => cancelAnimationFrame(raf);
-  }, [docPath, editor, syncToc, tab?.content]);
+  }, [docPath, editor, syncToc, tab?.content, tab?.isDirty, tab?.savedContent]);
 
   // 图片拖入/粘贴后直接插入可编辑内联 Image 节点
   const onInsertImageMarkdown = useCallback(
@@ -1131,10 +1190,36 @@ export function MarkdownRichEditor({
         ? t('find.noMatches')
         : '0 / 0';
 
+  // 双击末尾非段落块（表格/代码块/列表等）下方的空白画布时，按需追加空段落以便继续写作
+  const handleContainerDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || !editor) return;
+      const scroller = containerRef.current;
+      const pm = scroller?.querySelector<HTMLElement>('.ProseMirror');
+      if (!pm) return;
+      if (e.target !== scroller && e.target !== pm && e.target !== pm.parentElement) return;
+      const lastEl = pm.lastElementChild as HTMLElement | null;
+      if (!lastEl) return;
+      const lastBottom = lastEl.getBoundingClientRect().bottom;
+      if (e.clientY <= lastBottom + 8) return;
+      const lastNode = editor.state.doc.lastChild;
+      if (!lastNode || lastNode.type.name === 'paragraph') return;
+      const paragraphType = editor.state.schema.nodes.paragraph;
+      if (!paragraphType) return;
+      e.preventDefault();
+      const endPos = editor.state.doc.content.size;
+      const tr = editor.state.tr.insert(endPos, paragraphType.create());
+      tr.setSelection(TextSelection.create(tr.doc, endPos + 1));
+      editor.view.dispatch(tr.scrollIntoView());
+      editor.commands.focus();
+    },
+    [editor],
+  );
+
   return (
     <RichEditorContext.Provider value={ctxValue}>
       <div className="relative h-full w-full">
-        <div ref={containerRef} className="markdown-wysiwyg">
+        <div ref={containerRef} className="markdown-wysiwyg" onDoubleClick={handleContainerDoubleClick}>
           <datalist id="wysiwyg-code-languages">
             {COMMON_LANGUAGES.map((lang) => (
               <option key={lang} value={lang} />

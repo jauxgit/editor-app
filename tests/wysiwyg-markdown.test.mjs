@@ -800,3 +800,82 @@ test('ActiveEditorAdapter registry and flushEditorContentToTab prefer the WYSIWY
   adapter.unregisterActiveEditorAdapter(sameAdapter);
   assert.equal(adapter.getActiveEditorAdapter(), null);
 });
+
+test('line ending helpers preserve CRLF and normalize LF cleanly', () => {
+  assert.equal(adapter.detectLineEnding('a\r\nb\r\n'), '\r\n');
+  assert.equal(adapter.detectLineEnding('a\nb\n'), '\n');
+  assert.equal(adapter.detectLineEnding('single line'), '\n');
+  assert.equal(adapter.normalizeToLf('a\r\nb\rc\n'), 'a\nb\nc\n');
+  assert.equal(adapter.applyLineEnding('a\nb\n', '\r\n'), 'a\r\nb\r\n');
+  assert.equal(adapter.applyLineEnding('a\r\nb\r\n', '\n'), 'a\nb\n');
+});
+
+test('updateContent resets global saveStatus when edits are undone back to savedContent', () => {
+  const pathA = '/ws/crlf.json';
+  const pathB = '/ws/other.ts';
+  const original = '{\r\n  "name": "markedit"\r\n}\r\n';
+  useWorkspaceStore.setState({
+    root: '/ws',
+    openTabs: [
+      { path: pathA, name: 'crlf.json', content: original, savedContent: original, isDirty: false },
+      { path: pathB, name: 'other.ts', content: 'const x = 1\n', savedContent: 'const x = 1\n', isDirty: false },
+    ],
+    activeTabPath: pathA,
+    refreshSignal: 0,
+  });
+  useEditorStore.setState({ saveStatus: 'saved' });
+
+  useWorkspaceStore.getState().updateContent(pathA, '{\r\n  "name": "changed"\r\n}\r\n');
+  assert.equal(useWorkspaceStore.getState().openTabs[0].isDirty, true);
+  assert.equal(useEditorStore.getState().saveStatus, 'unsaved');
+
+  // Undo back to original CRLF text → tab clean and global saveStatus restored to saved
+  useWorkspaceStore.getState().updateContent(pathA, original);
+  assert.equal(useWorkspaceStore.getState().openTabs[0].isDirty, false);
+  assert.equal(useEditorStore.getState().saveStatus, 'saved');
+
+  // If another tab is still dirty, undoing pathA keeps global saveStatus unsaved
+  useWorkspaceStore.getState().markDirty(pathB);
+  useWorkspaceStore.getState().updateContent(pathA, '{\r\n  "name": "changed"\r\n}\r\n');
+  useWorkspaceStore.getState().updateContent(pathA, original);
+  assert.equal(useWorkspaceStore.getState().openTabs[0].isDirty, false);
+  assert.equal(useWorkspaceStore.getState().openTabs[1].isDirty, true);
+  assert.equal(useEditorStore.getState().saveStatus, 'unsaved');
+});
+
+test('StarterKit with trailingNode disabled does not mutate docs ending in table or list on plugin init', async () => {
+  const { Editor } = await import('@tiptap/core');
+  const { default: StarterKit } = await import('@tiptap/starter-kit');
+  const { Table, TableRow, TableHeader, TableCell } = await import('@tiptap/extension-table');
+  const { Plugin, PluginKey } = await import('@tiptap/pm/state');
+
+  const cases = [
+    '| A | B |\n| --- | --- |\n| 1 | 2 |\n',
+    '- item 1\n- item 2\n',
+    '```js\nconsole.log(1)\n```\n',
+    '# Heading Only\n',
+  ];
+
+  for (const source of cases) {
+    const doc = md.markdownToTiptapDoc(source, { docPath: '/ws/doc.md', workspaceRoot: '/ws' });
+    let updateCalls = 0;
+    const editor = new Editor({
+      extensions: [
+        StarterKit.configure({ codeBlock: false, trailingNode: false }),
+        CodeBlock,
+        Table.configure({ resizable: false }),
+        TableRow,
+        TableHeader,
+        TableCell,
+      ],
+      content: doc,
+      onUpdate: () => { updateCalls += 1; },
+    });
+    const beforeDoc = editor.state.doc;
+    // Simulate PureEditorContent.init() calling registerPlugin
+    editor.registerPlugin(new Plugin({ key: new PluginKey('probe-init') }));
+    assert.equal(updateCalls, 0, `unexpected onUpdate for doc ending in ${beforeDoc.lastChild?.type.name}`);
+    assert.equal(editor.state.doc.eq(beforeDoc), true);
+    editor.destroy();
+  }
+});

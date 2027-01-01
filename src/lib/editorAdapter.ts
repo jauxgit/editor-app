@@ -47,6 +47,21 @@ export function getActiveEditorAdapter(docPath?: string): ActiveEditorAdapter | 
   return adapters.length > 0 ? adapters[adapters.length - 1] : null
 }
 
+export type LineEnding = '\n' | '\r\n'
+
+export function detectLineEnding(text: string): LineEnding {
+  return text.includes('\r\n') ? '\r\n' : '\n'
+}
+
+export function normalizeToLf(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
+export function applyLineEnding(text: string, eol: LineEnding): string {
+  const lf = normalizeToLf(text)
+  return eol === '\r\n' ? lf.replace(/\n/g, '\r\n') : lf
+}
+
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd'])
 
 /** 判定路径是否按 Markdown 处理（未命名文档或无扩展名的 untitled-* 也视为 Markdown） */

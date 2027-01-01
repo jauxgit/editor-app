@@ -149,11 +149,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const isDirty = t.isUntitled ? true : content !== t.savedContent
       return { ...t, content, isDirty }
     })
-    const changedTab = nextTabs.find(t => t.path === path)
     set({ openTabs: nextTabs })
-    if (changedTab?.isDirty) {
-      useEditorStore.getState().setSaveStatus('unsaved')
-    }
+    const anyDirty = nextTabs.some(t => t.isDirty)
+    useEditorStore
+      .getState()
+      .setSaveStatus(anyDirty ? 'unsaved' : 'saved', anyDirty ? undefined : Date.now())
   },
 
   /** 首次编辑时仅轻量置脏，不做全文状态拷贝（防抖 flush 由编辑器负责） */
