@@ -1,65 +1,190 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { commands } from '../../lib/commands';
+import { editorFonts } from '../../lib/editorFonts';
 import { editorThemes, getTheme } from '../../lib/editorThemes';
+import { highlightThemes } from '../../lib/highlightThemes';
 import { useT } from '../../lib/i18n';
-import { closeTabWithConfirm, confirmCloseAllTabs, createNewDocument, openFileFromDialog, openFolderFromDialog } from '../../lib/workspaceActions';
+import { countWordsFast } from '../../lib/markdown';
+import { usePlugins } from '../../lib/pluginRegistry';
+import {
+  activateNextTab,
+  closeActiveTab,
+  closeTabWithConfirm,
+  confirmCloseAllTabs,
+  createNewDocument,
+  openFileFromDialog,
+  openFolderFromDialog,
+  saveActiveTab,
+} from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
 import { useToastStore } from '../../stores/toastStore';
 import type { TabInfo } from '../../stores/workspaceStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { CloseIcon, SearchIcon, SidebarToggleIcon, Svg, ViewModeIcon } from '../Common/Icons';
 import { EditorWrapper } from '../Editor/EditorWrapper';
-import { HomePage } from '../Home/HomePage';
 import { FileTree } from '../FileTree/FileTree';
 import { TocView } from '../FileTree/TocView';
+import { HomePage } from '../Home/HomePage';
 import type { TocItem } from '../Preview/MarkdownPreview';
-import { MarkdownPreview } from '../Preview/MarkdownPreview';
-import { AboutDialog } from '../Settings/AboutDialog';
-import { PluginManager } from '../Settings/PluginManager';
-import { SettingsDialog } from '../Settings/SettingsDialog';
-import { CommandPalette, useRegisterCommands } from './CommandPalette';
 import { TitleBar } from './TitleBar';
-import { SearchPanel } from '../Search/SearchPanel';
+
+const MarkdownPreview = lazy(() => import('../Preview/MarkdownPreview'));
+const CommandPalette = lazy(() => import('./CommandPalette'));
+const PluginManager = lazy(() => import('../Settings/PluginManager'));
+const SettingsDialog = lazy(() => import('../Settings/SettingsDialog'));
+const AboutDialog = lazy(() => import('../Settings/AboutDialog'));
+const SearchPanel = lazy(() =>
+  import('../Search/SearchPanel').then((m) => ({ default: m.SearchPanel })),
+);
+
+const VIEW_MODES = ['source', 'preview', 'split'] as const;
+const IMAGE_DROP_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
+const TOOLBAR_ICON_BTN_CLASS =
+  'flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150 shrink-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]';
+
+function countLinesFast(text: string): number {
+  let count = 1;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
+
+function useLazyModal() {
+  const [isOpen, setIsOpen] = useState(false);
+  const [everOpened, setEverOpened] = useState(false);
+  const open = useCallback(() => {
+    setEverOpened(true);
+    setIsOpen(true);
+  }, []);
+  const close = useCallback(() => setIsOpen(false), []);
+  return { isOpen, everOpened, setIsOpen, setEverOpened, open, close };
+}
+
+/** 注册所有命令面板命令（保留在轻量 AppLayout 侧，确保 CommandPalette 懒加载前快捷键与命令可用） */
+function useRegisterCommands() {
+  const setViewMode = useEditorStore((s) => s.setViewMode);
+  const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
+  const setTheme = useEditorStore((s) => s.setTheme);
+  const setHighlightTheme = useEditorStore((s) => s.setHighlightTheme);
+  const setFont = useEditorStore((s) => s.setFont);
+  const fontSize = useEditorStore((s) => s.fontSize);
+  const setFontSize = useEditorStore((s) => s.setFontSize);
+  const autoSave = useEditorStore((s) => s.autoSave);
+  const setAutoSave = useEditorStore((s) => s.setAutoSave);
+  const setLanguage = useEditorStore((s) => s.setLanguage);
+  const language = useEditorStore((s) => s.language);
+  const tabs = useWorkspaceStore((s) => s.openTabs);
+  const activeTabPath = useWorkspaceStore((s) => s.activeTabPath);
+  const t = useT();
+  const registry = usePlugins();
+  const registryVersion = registry.version;
+
+  useEffect(() => {
+    const hasActiveTab = Boolean(activeTabPath);
+    const multipleTabs = tabs.length > 1;
+    const catFile = t('cmd.category.file');
+    const catTabs = t('cmd.category.tabs');
+    const catSettings = t('cmd.category.settings');
+    const catEditor = t('cmd.category.editor');
+    const catView = t('cmd.category.view');
+    const catLang = t('cmd.category.language');
+    const catHighlight = t('cmd.category.highlight');
+    const cmd = (
+      id: string,
+      label: string,
+      category: string,
+      keywords: string[],
+      action: () => void,
+      extra?: { shortcut?: string; disabledReason?: string | null },
+    ) => ({ id, label, category, keywords, action, ...extra });
+
+    commands.clear();
+    commands.registerAll([
+      cmd('plugins.manager', t('cmd.plugins.manager'), t('cmd.category.plugins'), ['extension', 'addon'], () => window.dispatchEvent(new CustomEvent('open-plugin-manager'))),
+      cmd('settings.open', t('cmd.settings.open'), catSettings, ['preferences', 'options'], () => window.dispatchEvent(new CustomEvent('open-settings')), { shortcut: 'Ctrl+,' }),
+      cmd('file.new', t('cmd.file.new'), catFile, ['create', 'document', 'untitled'], () => createNewDocument(), { shortcut: 'Ctrl+N' }),
+      cmd('file.open', t('cmd.file.open'), catFile, ['load', 'recent'], () => openFileFromDialog(), { shortcut: 'Ctrl+O' }),
+      cmd('file.open-folder', t('cmd.file.openFolder'), catFile, ['workspace', 'directory'], () => openFolderFromDialog(), { shortcut: 'Ctrl+Shift+O' }),
+      cmd('file.save', t('cmd.file.save'), catFile, ['write'], () => saveActiveTab(), { shortcut: 'Ctrl+S', disabledReason: hasActiveTab ? null : t('cmd.disabled.noActiveFile') }),
+      cmd('file.close-tab', t('cmd.file.closeTab'), catFile, ['tab'], () => closeActiveTab(), { shortcut: 'Ctrl+W', disabledReason: hasActiveTab ? null : t('cmd.disabled.noActiveFile') }),
+      cmd('tabs.next', t('cmd.tabs.next'), catTabs, ['switch'], () => { activateNextTab(1); }, { shortcut: 'Ctrl+Tab', disabledReason: multipleTabs ? null : t('cmd.disabled.needMultipleTabs') }),
+      cmd('tabs.previous', t('cmd.tabs.previous'), catTabs, ['switch'], () => { activateNextTab(-1); }, { shortcut: 'Ctrl+Shift+Tab', disabledReason: multipleTabs ? null : t('cmd.disabled.needMultipleTabs') }),
+      cmd('settings.toggle-auto-save', autoSave ? t('cmd.settings.autoSaveOff') : t('cmd.settings.autoSaveOn'), catSettings, ['autosave', 'save'], () => setAutoSave(!autoSave)),
+      cmd('editor.font-size.increase', t('cmd.editor.increaseFontSize'), catEditor, ['zoom', 'bigger'], () => setFontSize(Math.min(24, fontSize + 1)), { shortcut: 'Ctrl++' }),
+      cmd('editor.font-size.decrease', t('cmd.editor.decreaseFontSize'), catEditor, ['zoom', 'smaller'], () => setFontSize(Math.max(10, fontSize - 1)), { shortcut: 'Ctrl+-' }),
+      cmd('editor.font-size.reset', t('cmd.editor.resetFontSize'), catEditor, ['zoom', 'default'], () => setFontSize(14)),
+      cmd('view.source', t('cmd.view.source'), catView, ['edit', 'markdown'], () => setViewMode('source')),
+      cmd('view.preview', t('cmd.view.preview'), catView, ['render'], () => setViewMode('preview')),
+      cmd('view.split', t('cmd.view.split'), catView, ['side by side'], () => setViewMode('split')),
+      cmd('view.toggle-file-tree', t('cmd.view.toggleFileTree'), catView, ['sidebar', 'explorer'], toggleFileTree),
+      cmd('view.search', t('cmd.view.search'), catView, ['find', 'grep'], () => window.dispatchEvent(new CustomEvent('toggle-search-panel')), { shortcut: 'Ctrl+Shift+F' }),
+      ...editorThemes.map((et) => cmd(`theme.editor.${et.id}`, t(`editorTheme.${et.id}`), t('cmd.category.editorTheme'), ['theme', et.id], () => setTheme(et.id))),
+      ...editorFonts.map((f) => cmd(`font.${f.id}`, t(`editorFont.${f.id}`), t('cmd.category.font'), ['font', f.id], () => setFont(f.id))),
+      ...highlightThemes.map((ht) => cmd(`theme.highlight.${ht.id}`, `${catHighlight}: ${t(`theme.${ht.id}`)}`, catHighlight, ['syntax', 'highlight', ht.id], () => setHighlightTheme(ht.id))),
+      cmd('language.en', `${catLang}: ${t('language.en')}`, catLang, ['english', 'locale'], () => setLanguage('en')),
+      cmd('language.zh', `${catLang}: ${t('language.zh')}`, catLang, ['chinese', 'locale'], () => setLanguage('zh')),
+      ...registry.getAllCommands(),
+    ]);
+  }, [activeTabPath, autoSave, fontSize, language, registry, registryVersion, setAutoSave, setFont, setFontSize, setHighlightTheme, setLanguage, setTheme, setViewMode, t, tabs.length, toggleFileTree]);
+}
+
+function resolveDroppedPath(file: File | null | undefined): string {
+  if (!file) return '';
+  const fromBridge = window.electronAPI?.getPathForFile?.(file);
+  return fromBridge || (file as unknown as { path?: string }).path || '';
+}
+
+function inferDroppedDirPath(dirName: string, files?: FileList): string {
+  if (!files) return '';
+  for (let j = 0; j < files.length; j++) {
+    const fp = resolveDroppedPath(files[j]);
+    if (!fp) continue;
+    const sep = fp.includes('\\') ? '\\' : '/';
+    const idx = fp.indexOf(sep + dirName + sep);
+    if (idx !== -1) {
+      return fp.substring(0, idx + dirName.length + 1).replace(/[\\/]$/, '');
+    }
+  }
+  return '';
+}
 
 export function AppLayout() {
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [aboutOpen, setAboutOpen] = useState(false);
-  const [showSearchPanel, setShowSearchPanel] = useState(false);
+  const palette = useLazyModal();
+  const pluginManager = useLazyModal();
+  const settings = useLazyModal();
+  const about = useLazyModal();
+  const search = useLazyModal();
   const [windowWidth, setWindowWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
   const [sidebarTab, setSidebarTab] = useState<'files' | 'outline'>('files');
   const [tocItems, setTocItems] = useState<TocItem[]>([]);
   const [activeTocId, setActiveTocId] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [dragKind, setDragKind] = useState<'file' | 'folder' | 'mixed'>('file');
+
   const tabBarRef = useRef<HTMLDivElement>(null);
   const editorScrollToRatioRef = useRef<((ratio: number) => void) | null>(null);
   const previewScrollToRatioRef = useRef<((ratio: number) => void) | null>(null);
   const t = useT();
-
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
   }, [t]);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const [dragKind, setDragKind] = useState<'file' | 'folder' | 'mixed'>('file');
+
   const tabs = useWorkspaceStore((s) => s.openTabs);
   const activeTabPath = useWorkspaceStore((s) => s.activeTabPath);
   const setActiveTab = useWorkspaceStore((s) => s.setActiveTab);
+  const openFile = useWorkspaceStore((s) => s.openFile);
+  const setRoot = useWorkspaceStore((s) => s.setRoot);
+  const root = useWorkspaceStore((s) => s.root);
+
   const fontSize = useEditorStore((s) => s.fontSize);
   const saveStatus = useEditorStore((s) => s.saveStatus);
   const lastSavedAt = useEditorStore((s) => s.lastSavedAt);
   const autoSave = useEditorStore((s) => s.autoSave);
+  const autoSaveDelay = useEditorStore((s) => s.autoSaveDelay);
   const setSaveStatus = useEditorStore((s) => s.setSaveStatus);
   const showToast = useToastStore((s) => s.showToast);
-
-  // 关闭标签确认（未保存时提示）
-  const handleCloseTab = useCallback(
-    async (tab: TabInfo) => {
-      await closeTabWithConfirm(tab);
-    },
-    [],
-  );
-  const openFile = useWorkspaceStore((s) => s.openFile);
-  const setRoot = useWorkspaceStore((s) => s.setRoot);
-  const root = useWorkspaceStore((s) => s.root);
 
   const viewMode = useEditorStore((s) => s.viewMode);
   const setViewMode = useEditorStore((s) => s.setViewMode);
@@ -71,13 +196,27 @@ export function AppLayout() {
   const cycleTheme = useEditorStore((s) => s.cycleTheme);
   const themeDef = getTheme(theme) || editorThemes[0];
 
-  const activeTab = tabs.find((t) => t.path === activeTabPath);
-  const activeContent = activeTab?.content;
+  const togglePalette = useCallback(() => {
+    palette.setIsOpen((prev) => {
+      const next = !prev;
+      if (next) palette.setEverOpened(true);
+      return next;
+    });
+  }, [palette]);
+
+  const handleCloseTab = useCallback(async (tab: TabInfo) => {
+    await closeTabWithConfirm(tab);
+  }, []);
+
+  const activeTab = tabs.find((tab) => tab.path === activeTabPath);
+  const rawActiveContent = activeTab?.content ?? '';
+  const deferredContent = useDeferredValue(rawActiveContent);
+
   const isNarrowViewport = windowWidth < 1024;
   const reservedMainWidth = viewMode === 'split' ? 380 : 280;
   const maxAllowedSidebarWidth = Math.max(
     180,
-    Math.min(windowWidth / 2, windowWidth - (showSearchPanel ? 280 : 0) - reservedMainWidth),
+    Math.min(windowWidth / 2, windowWidth - (search.isOpen ? 280 : 0) - reservedMainWidth),
   );
   const effectiveSidebarWidth = Math.min(sidebarWidth, maxAllowedSidebarWidth);
 
@@ -90,26 +229,26 @@ export function AppLayout() {
   }, []);
 
   const handleToggleFileTree = useCallback(() => {
-    if (!showFileTree && isNarrowViewport) {
-      setShowSearchPanel(false);
-    }
+    if (!showFileTree && isNarrowViewport) search.close();
     toggleFileTree();
-  }, [isNarrowViewport, showFileTree, toggleFileTree]);
+  }, [isNarrowViewport, search, showFileTree, toggleFileTree]);
 
   const handleToggleSearchPanel = useCallback(() => {
-    setShowSearchPanel((prev) => {
+    search.setIsOpen((prev) => {
       const next = !prev;
-      if (next && window.innerWidth < 1024 && useEditorStore.getState().showFileTree) {
-        useEditorStore.getState().toggleFileTree();
+      if (next) {
+        search.setEverOpened(true);
+        if (window.innerWidth < 1024 && useEditorStore.getState().showFileTree) {
+          useEditorStore.getState().toggleFileTree();
+        }
       }
       return next;
     });
-  }, []);
+  }, [search]);
 
   const handleTabBarWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     const el = tabBarRef.current;
-    if (!el) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    if (el && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
       el.scrollLeft += e.deltaY;
     }
   }, []);
@@ -122,19 +261,19 @@ export function AppLayout() {
 
   // 窄屏（< 1024px）统一收敛侧栏与搜索面板互斥，覆盖菜单/命令面板/窗口缩放全部路径
   const prevShowFileTreeRef = useRef(showFileTree);
-  const prevShowSearchRef = useRef(showSearchPanel);
+  const prevShowSearchRef = useRef(search.isOpen);
   const lastOpenedSideRef = useRef<'files' | 'search'>('files');
 
   useEffect(() => {
     const fileTreeJustOpened = showFileTree && !prevShowFileTreeRef.current;
-    const searchJustOpened = showSearchPanel && !prevShowSearchRef.current;
+    const searchJustOpened = search.isOpen && !prevShowSearchRef.current;
     prevShowFileTreeRef.current = showFileTree;
-    prevShowSearchRef.current = showSearchPanel;
+    prevShowSearchRef.current = search.isOpen;
 
     if (searchJustOpened) lastOpenedSideRef.current = 'search';
     else if (fileTreeJustOpened) lastOpenedSideRef.current = 'files';
 
-    if (!isNarrowViewport || !(showFileTree && showSearchPanel)) return;
+    if (!isNarrowViewport || !(showFileTree && search.isOpen)) return;
 
     const raf = requestAnimationFrame(() => {
       if (searchJustOpened || (!fileTreeJustOpened && lastOpenedSideRef.current === 'search')) {
@@ -142,16 +281,17 @@ export function AppLayout() {
           useEditorStore.getState().toggleFileTree();
         }
       } else {
-        setShowSearchPanel(false);
+        search.close();
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [isNarrowViewport, showFileTree, showSearchPanel]);
+  }, [isNarrowViewport, search, showFileTree]);
 
   useEffect(() => {
     if (!activeTabPath || !tabBarRef.current) return;
-    const activeEl = tabBarRef.current.querySelector<HTMLElement>('[data-tab-active="true"]');
-    activeEl?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    tabBarRef.current
+      .querySelector<HTMLElement>('[data-tab-active="true"]')
+      ?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
   }, [activeTabPath]);
 
   const tocClickLockUntil = useRef(0);
@@ -159,14 +299,10 @@ export function AppLayout() {
   const handleTocItemClick = useCallback(
     (id: string) => {
       if (viewMode === 'source') return;
-      // 立即高亮，并在 smooth scroll 期间锁定，避免 observer 中途覆盖
       setActiveTocId(id);
       tocClickLockUntil.current = Date.now() + 450;
-      const previewEl = document.querySelector('.markdown-preview');
-      const heading = previewEl?.querySelector(`#${CSS.escape(id)}`);
-      if (heading) {
-        heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      const heading = document.querySelector('.markdown-preview')?.querySelector(`#${CSS.escape(id)}`);
+      heading?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     },
     [viewMode],
   );
@@ -176,11 +312,6 @@ export function AppLayout() {
     setActiveTocId(id);
   }, []);
 
-  // Register command palette commands
-
-  // 大纲点击 → 在预览区跳转到标题
-
-  // 注册命令面板命令
   useRegisterCommands();
 
   // 启动参数 / 恢复上次工作区：等首帧绘制后再跑，避免挡住 Home/骨架屏
@@ -189,26 +320,18 @@ export function AppLayout() {
     const run = async () => {
       const store = useEditorStore.getState();
       const ws = useWorkspaceStore.getState();
-
-      // 优先处理启动参数（从 Explorer 双击打开的文件/文件夹）
       const args = window.electronAPI ? await window.electronAPI.getStartupArgs() : [];
       if (cancelled) return;
+
       if (args.length > 0) {
         for (const arg of args) {
-          if (arg.type === 'file') {
-            ws.openFile(arg.path, arg.content || '');
-          } else if (arg.type === 'folder') {
-            ws.setRoot(arg.path);
-          }
+          if (arg.type === 'file') ws.openFile(arg.path, arg.content || '');
+          else if (arg.type === 'folder') ws.setRoot(arg.path);
         }
         return;
       }
 
-      // 无启动参数时恢复上次记录（setRoot 会触发 FileTree listDir，放在首帧后）
-      if (store.lastRootPath) {
-        ws.setRoot(store.lastRootPath);
-      }
-
+      if (store.lastRootPath) ws.setRoot(store.lastRootPath);
       const lastPath = store.lastFilePath;
       if (lastPath && window.electronAPI) {
         window.electronAPI
@@ -216,13 +339,10 @@ export function AppLayout() {
           .then(({ content }) => {
             if (!cancelled) ws.openFile(lastPath, content);
           })
-          .catch(() => {
-            useEditorStore.getState().setLastFilePath(null);
-          });
+          .catch(() => useEditorStore.getState().setLastFilePath(null));
       }
     };
 
-    // rAF 双帧 ≈ 等 React 提交 DOM 后再做 IPC/磁盘，缩短「白窗」体感
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
@@ -237,42 +357,25 @@ export function AppLayout() {
   }, []);
 
   // 全局快捷键（绕过 CodeMirror 的按键拦截）
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        setPaletteOpen((o) => !o);
-        return;
-      }
-      if (mod && !e.shiftKey && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        void openFileFromDialog();
-        return;
-      }
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        void openFolderFromDialog();
-        return;
-      }
-      if (mod && !e.shiftKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        void createNewDocument();
-        return;
-      }
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        handleToggleSearchPanel();
-        return;
-      }
-    },
-    [handleToggleSearchPanel],
-  );
-
   useEffect(() => {
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleKeyDown]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      const action =
+        e.shiftKey && key === 'p' ? togglePalette
+        : !e.shiftKey && key === 'o' ? () => void openFileFromDialog()
+        : e.shiftKey && key === 'o' ? () => void openFolderFromDialog()
+        : !e.shiftKey && key === 'n' ? () => void createNewDocument()
+        : e.shiftKey && key === 'f' ? handleToggleSearchPanel
+        : null;
+      if (action) {
+        e.preventDefault();
+        action();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleSearchPanel, togglePalette]);
 
   // 侧边栏右边框拖拽调整宽度
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -281,15 +384,12 @@ export function AppLayout() {
 
   const handleSidebarMouseDown = useCallback(
     (e: React.MouseEvent) => {
-      // 仅限右边框 6px 区域内触发拖拽
       const rect = sidebarRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      if (e.clientX < rect.right - 6) return;
+      if (!rect || e.clientX < rect.right - 6) return;
       e.preventDefault();
       dragState.current = { startX: e.clientX, startW: sidebarWidth };
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
-      // 拖拽时禁用过渡，避免卡顿
       sidebarRef.current?.classList.add('sidebar-panel-dragging');
     },
     [sidebarWidth],
@@ -297,26 +397,21 @@ export function AppLayout() {
 
   const handleSidebarMouseMove = useCallback((e: React.MouseEvent) => {
     const rect = sidebarRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const onEdge = e.clientX >= rect.right - 6 && e.clientX <= rect.right;
-    setIsBorderHover(onEdge);
+    if (rect) setIsBorderHover(e.clientX >= rect.right - 6 && e.clientX <= rect.right);
   }, []);
 
   useEffect(() => {
     const onMouseMove = (e: MouseEvent) => {
       if (!dragState.current) return;
       const dx = e.clientX - dragState.current.startX;
-      const newW = Math.max(180, Math.min(dragState.current.startW + dx, window.innerWidth / 2));
-      setSidebarWidth(newW);
+      setSidebarWidth(Math.max(180, Math.min(dragState.current.startW + dx, window.innerWidth / 2)));
     };
     const onMouseUp = () => {
-      if (dragState.current) {
-        dragState.current = null;
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-        // 拖拽结束恢复过渡动画
-        sidebarRef.current?.classList.remove('sidebar-panel-dragging');
-      }
+      if (!dragState.current) return;
+      dragState.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      sidebarRef.current?.classList.remove('sidebar-panel-dragging');
     };
     document.addEventListener('mousemove', onMouseMove);
     document.addEventListener('mouseup', onMouseUp);
@@ -326,33 +421,20 @@ export function AppLayout() {
     };
   }, [setSidebarWidth]);
 
-  // 命令面板/插件管理弹窗的自定义事件
+  // 自定义窗口/面板唤起事件
   useEffect(() => {
-    const handler = () => setPluginManagerOpen(true);
-    window.addEventListener('open-plugin-manager', handler);
-    return () => window.removeEventListener('open-plugin-manager', handler);
-  }, []);
-
-  // About 对话框事件
-  useEffect(() => {
-    const handler = () => setAboutOpen(true);
-    window.addEventListener('open-about', handler);
-    return () => window.removeEventListener('open-about', handler);
-  }, []);
-
-  // Settings 对话框事件
-  useEffect(() => {
-    const handler = () => setSettingsOpen(true);
-    window.addEventListener('open-settings', handler);
-    return () => window.removeEventListener('open-settings', handler);
-  }, []);
-
-  // 全局搜索面板事件
-  useEffect(() => {
-    const handler = () => handleToggleSearchPanel();
-    window.addEventListener('toggle-search-panel', handler);
-    return () => window.removeEventListener('toggle-search-panel', handler);
-  }, [handleToggleSearchPanel]);
+    const listeners: Array<[string, () => void]> = [
+      ['open-plugin-manager', pluginManager.open],
+      ['open-about', about.open],
+      ['open-settings', settings.open],
+      ['toggle-search-panel', handleToggleSearchPanel],
+      ['sidebar:show-files', () => setSidebarTab('files')],
+    ];
+    for (const [ev, handler] of listeners) window.addEventListener(ev, handler);
+    return () => {
+      for (const [ev, handler] of listeners) window.removeEventListener(ev, handler);
+    };
+  }, [about.open, handleToggleSearchPanel, pluginManager.open, settings.open]);
 
   // 拖拽文件/文件夹到窗口
   useEffect(() => {
@@ -378,7 +460,6 @@ export function AppLayout() {
     };
 
     const onDragLeave = (e: DragEvent) => {
-      // 只在真正离开 document 时隐藏提示
       if (e.relatedTarget === null || e.relatedTarget === document) {
         dragLeaveTimer = setTimeout(() => setIsDragOver(false), 100);
       }
@@ -396,77 +477,35 @@ export function AppLayout() {
       const dirPaths: string[] = [];
       const seenFiles = new Set<string>();
       const seenDirs = new Set<string>();
-
-      const resolveFilePath = (file: File | null | undefined): string => {
-        if (!file) return '';
-        const fromBridge = api.getPathForFile?.(file);
-        if (fromBridge) return fromBridge;
-        return (file as unknown as { path?: string }).path || '';
+      const addUnique = (list: string[], seen: Set<string>, p: string) => {
+        if (p && !seen.has(p)) {
+          seen.add(p);
+          list.push(p);
+        }
       };
 
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (item.kind !== 'file') continue;
         const entry = item.webkitGetAsEntry?.();
-        const file = item.getAsFile();
-        const resolved = resolveFilePath(file);
+        const resolved = resolveDroppedPath(item.getAsFile());
 
         if (entry?.isDirectory) {
-          if (resolved) {
-            if (!seenDirs.has(resolved)) {
-              seenDirs.add(resolved);
-              dirPaths.push(resolved);
-            }
-            continue;
-          }
-          // 温和兜底：当 getPathForFile 不可用时尝试从子文件路径推断目录路径
-          const dirName = entry.name;
-          const files = e.dataTransfer?.files;
-          if (files) {
-            for (let j = 0; j < files.length; j++) {
-              const fp = resolveFilePath(files[j]);
-              if (fp) {
-                const sep = fp.includes('\\') ? '\\' : '/';
-                const needle = sep + dirName + sep;
-                const idx = fp.indexOf(needle);
-                if (idx !== -1) {
-                  const inferred = fp.substring(0, idx + dirName.length + 1).replace(/[\\/]$/, '');
-                  if (!seenDirs.has(inferred)) {
-                    seenDirs.add(inferred);
-                    dirPaths.push(inferred);
-                  }
-                  break;
-                }
-              }
-            }
-          }
-        } else if (resolved && !seenFiles.has(resolved)) {
-          seenFiles.add(resolved);
-          filePaths.push(resolved);
+          addUnique(dirPaths, seenDirs, resolved || inferDroppedDirPath(entry.name, e.dataTransfer?.files));
+        } else {
+          addUnique(filePaths, seenFiles, resolved);
         }
       }
 
       if (filePaths.length === 0 && dirPaths.length === 0 && e.dataTransfer?.files) {
         for (let j = 0; j < e.dataTransfer.files.length; j++) {
-          const fp = resolveFilePath(e.dataTransfer.files[j]);
-          if (fp && !seenFiles.has(fp)) {
-            seenFiles.add(fp);
-            filePaths.push(fp);
-          }
+          addUnique(filePaths, seenFiles, resolveDroppedPath(e.dataTransfer.files[j]));
         }
       }
 
-      // 检查拖放目标是否在编辑器区域内（图片由 ImageDropHandler 处理）
-      const editorEl = (e.target as HTMLElement)?.closest('.cm-editor');
-
-      // 处理文件
+      const inEditor = Boolean((e.target as HTMLElement)?.closest('.cm-editor'));
       for (const p of filePaths) {
-        if (editorEl) {
-          const ext = p.split('.').pop()?.toLowerCase();
-          if (ext && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(ext)) {
-            continue; // 编辑器内的图片由 ImageDropHandler 处理
-          }
-        }
+        if (inEditor && IMAGE_DROP_EXT_RE.test(p)) continue;
         try {
           const result = await api.readFile(p);
           if (result) openFile(result.path, result.content);
@@ -475,12 +514,13 @@ export function AppLayout() {
         }
       }
 
-      // 处理文件夹
       for (const dir of dirPaths) {
-        const msg = tRef.current('drag.trust.message', { folder: dir });
-        const title = tRef.current('drag.trust.title');
         try {
-          const trusted = await api.showConfirmDialog(msg, title, dir);
+          const trusted = await api.showConfirmDialog(
+            tRef.current('drag.trust.message', { folder: dir }),
+            tRef.current('drag.trust.title'),
+            dir,
+          );
           if (trusted) setRoot(dir);
         } catch {
           // 对话框被关闭或出错时跳过
@@ -491,7 +531,6 @@ export function AppLayout() {
     document.addEventListener('dragover', onDragOver);
     document.addEventListener('dragleave', onDragLeave);
     document.addEventListener('drop', onDrop);
-
     return () => {
       document.removeEventListener('dragover', onDragOver);
       document.removeEventListener('dragleave', onDragLeave);
@@ -500,25 +539,21 @@ export function AppLayout() {
     };
   }, [openFile, setRoot]);
 
-  // 监听 Electron 事件
+  // 监听 Electron 事件与关闭确认
   useEffect(() => {
     const api = window.electronAPI;
     if (!api) return;
 
-    const unsubFileOpened = api.onFileOpened(({ path, content }) => {
-      openFile(path, content);
-    });
-
+    const unsubFileOpened = api.onFileOpened(({ path, content }) => openFile(path, content));
     const unsubFolderOpened = api.onFolderOpened(async ({ path }) => {
-      const msg = tRef.current('drag.trust.message', { folder: path });
-      const title = tRef.current('drag.trust.title');
-      const trusted = await api.showConfirmDialog(msg, title, path);
+      const trusted = await api.showConfirmDialog(
+        tRef.current('drag.trust.message', { folder: path }),
+        tRef.current('drag.trust.title'),
+        path,
+      );
       if (trusted) setRoot(path);
     });
-
-    const unsubMenuSave = api.onMenuSave(() => {
-      // 在 EditorWrapper 中处理
-    });
+    const unsubMenuSave = api.onMenuSave(() => {});
 
     return () => {
       unsubFileOpened?.();
@@ -527,7 +562,6 @@ export function AppLayout() {
     };
   }, [openFile, setRoot]);
 
-  // 关闭窗口前逐个确认脏标签；任一取消或保存失败都中止关闭
   useEffect(() => {
     if (!window.electronAPI) return;
     let running = false;
@@ -542,30 +576,14 @@ export function AppLayout() {
     });
   }, []);
 
-  // Search / other panels may request the Files sidebar tab so FileTree is mounted
-  useEffect(() => {
-    const showFiles = () => setSidebarTab('files');
-    window.addEventListener('sidebar:show-files', showFiles);
-    return () => window.removeEventListener('sidebar:show-files', showFiles);
-  }, []);
+  // 延迟计算行数与字数（基于 useDeferredValue + 单遍 countWordsFast，避免大文档输入卡顿）
+  const lineCount = useMemo(
+    () => (activeTabPath ? countLinesFast(deferredContent) : 0),
+    [activeTabPath, deferredContent],
+  );
+  const wordCount = useMemo(() => countWordsFast(deferredContent), [deferredContent]);
 
-  const lineCount = activeContent?.split('\n').length || 0;
-
-// 字数统计：统计中文字符 + 英文单词
-const wordCount = useMemo(() => {
-  if (!activeContent) return { words: 0, chars: 0 };
-  const text = activeContent;
-  const cjkChars = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g) || []).length;
-  const nonCjkWords = text
-    .replace(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean).length;
-  const words = cjkChars + nonCjkWords;
-  return { words, chars: text.replace(/\s/g, '').length };
-}, [activeContent]);
-
-// ===== 自动保存：debounce 后写盘；触发时从 store 重读 path，避免 rename 竞态 =====
-  const autoSaveDelay = useEditorStore((s) => s.autoSaveDelay);
+  // 自动保存：debounce 后写盘；触发时从 store 重读 path，避免 rename 竞态
   useEffect(() => {
     if (!autoSave || !window.electronAPI) return;
 
@@ -576,7 +594,6 @@ const wordCount = useMemo(() => {
 
     const timers = dirtyPaths.map((scheduledPath) =>
       setTimeout(async () => {
-        // Re-resolve tab by the path at schedule time; if renamed, this entry is gone → skip.
         const latest = useWorkspaceStore.getState().openTabs.find((item) => item.path === scheduledPath);
         if (!latest || latest.isUntitled || !latest.isDirty) return;
         try {
@@ -584,7 +601,6 @@ const wordCount = useMemo(() => {
           setSaveStatus('saving');
           await window.electronAPI!.writeFile(latest.path, writtenContent);
           useWorkspaceStore.getState().markClean(latest.path, writtenContent);
-          // 仅在写盘后该标签确实恢复干净（写入期间无新编辑）时弹出已自动保存提示
           const after = useWorkspaceStore.getState().openTabs.find((item) => item.path === latest.path);
           if (after && !after.isDirty) {
             showToast({ type: 'success', message: t('toast.autoSaveSuccess'), detail: latest.path, duration: 1800 });
@@ -620,10 +636,13 @@ const wordCount = useMemo(() => {
 
   return (
     <>
-      <CommandPalette isOpen={paletteOpen} onClose={() => setPaletteOpen(false)} />
-      <PluginManager isOpen={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />
-      <SettingsDialog isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <AboutDialog isOpen={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <Suspense fallback={null}>
+        {palette.everOpened && <CommandPalette isOpen={palette.isOpen} onClose={palette.close} />}
+        {pluginManager.everOpened && <PluginManager isOpen={pluginManager.isOpen} onClose={pluginManager.close} />}
+        {settings.everOpened && <SettingsDialog isOpen={settings.isOpen} onClose={settings.close} />}
+        {about.everOpened && <AboutDialog isOpen={about.isOpen} onClose={about.close} />}
+      </Suspense>
+
       {isDragOver && (
         <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center ring-2 ring-[var(--accent)] ring-inset drag-over-overlay">
           <div className="rounded-2xl border px-6 py-5 text-center shadow-2xl" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}>
@@ -632,61 +651,28 @@ const wordCount = useMemo(() => {
           </div>
         </div>
       )}
+
       <div
         className="h-full flex flex-col"
         style={{ backgroundColor: 'var(--bg-base)', color: 'var(--text-primary)' }}
       >
         {/* ===== Menu Bar ===== */}
-        <TitleBar
-          onOpenPalette={() => setPaletteOpen(true)}
-          onOpenPluginManager={() => setPluginManagerOpen(true)}
-        />
+        <TitleBar onOpenPalette={palette.open} onOpenPluginManager={pluginManager.open} />
 
         {/* ===== Toolbar ===== */}
         <div
           className="flex items-center h-10 px-3 gap-2 sm:gap-3 border-b shrink-0 select-none min-w-0 overflow-hidden"
           style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-app)' }}
         >
-          {/* Toggle file tree */}
           <button
             type="button"
             aria-label={t('toolbar.toggleFileTree')}
-            onClick={handleToggleFileTree}
-            className="flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150 shrink-0"
-            style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'var(--bg-hover)';
-              e.currentTarget.style.color = 'var(--text-primary)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'transparent';
-              e.currentTarget.style.color = 'var(--text-secondary)';
-            }}
             title={t('toolbar.toggleFileTree')}
+            onClick={handleToggleFileTree}
+            className={TOOLBAR_ICON_BTN_CLASS}
+            style={{ color: 'var(--text-secondary)' }}
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              {showFileTree ? (
-                <>
-                  <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                  <line x1="6" y1="7" x2="10" y2="7" />
-                </>
-              ) : (
-                <>
-                  <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                  <line x1="6" y1="7" x2="10" y2="7" />
-                  <line x1="8" y1="5" x2="8" y2="9" />
-                </>
-              )}
-            </svg>
+            <SidebarToggleIcon open={showFileTree} />
           </button>
 
           {/* View mode segmented control */}
@@ -694,7 +680,7 @@ const wordCount = useMemo(() => {
             className="flex rounded-lg overflow-hidden p-0.5 shrink-0"
             style={{ border: '1px solid var(--border)', background: 'var(--bg-base)' }}
           >
-            {(['source', 'preview', 'split'] as const).map((mode) => (
+            {VIEW_MODES.map((mode) => (
               <button
                 key={mode}
                 type="button"
@@ -706,84 +692,46 @@ const wordCount = useMemo(() => {
                   fontWeight: viewMode === mode ? 600 : 500,
                 }}
               >
-                {mode === 'source' && (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="4,5 1,8 4,11" />
-                    <polyline points="12,5 15,8 12,11" />
-                    <line x1="9" y1="4" x2="7" y2="12" />
-                  </svg>
-                )}
-                {mode === 'preview' && (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                    <circle cx="8" cy="8" r="2" />
-                  </svg>
-                )}
-                {mode === 'split' && (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="2" y="3" width="5.5" height="10" rx="1" />
-                    <rect x="8.5" y="3" width="5.5" height="10" rx="1" />
-                  </svg>
-                )}
+                <ViewModeIcon mode={mode} />
                 <span>{viewModeLabels[mode]}</span>
               </button>
             ))}
           </div>
 
-          {/* Workspace path */}
-          <span className="micro-label min-w-0 flex-1 truncate normal-case tracking-normal max-sm:hidden" style={{ color: 'var(--text-dim)', fontSize: '11px', fontWeight: 500, letterSpacing: '0.02em', textTransform: 'none' }}>
+          <span
+            className="micro-label min-w-0 flex-1 truncate normal-case tracking-normal max-sm:hidden"
+            style={{ color: 'var(--text-dim)', fontSize: '11px', fontWeight: 500, letterSpacing: '0.02em', textTransform: 'none' }}
+          >
             {root || t('toolbar.noFolderOpen')}
           </span>
 
           <div className="ml-auto flex items-center gap-1.5 shrink-0">
-            {/* Global Search toggle */}
             <button
               type="button"
               aria-label={t('search.title')}
-              onClick={handleToggleSearchPanel}
-              className="relative flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150"
-              style={{
-                color: showSearchPanel ? 'var(--accent)' : 'var(--text-secondary)',
-                background: showSearchPanel ? 'var(--accent-muted)' : 'transparent',
-              }}
-              onMouseEnter={(e) => {
-                if (!showSearchPanel) {
-                  e.currentTarget.style.background = 'var(--bg-hover)';
-                  e.currentTarget.style.color = 'var(--text-primary)';
-                }
-              }}
-              onMouseLeave={(e) => {
-                if (!showSearchPanel) {
-                  e.currentTarget.style.background = 'transparent';
-                  e.currentTarget.style.color = 'var(--text-secondary)';
-                }
-              }}
               title={t('search.title')}
+              onClick={handleToggleSearchPanel}
+              className={`relative flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150 ${
+                search.isOpen ? '' : 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+              style={{
+                color: search.isOpen ? 'var(--accent)' : 'var(--text-secondary)',
+                background: search.isOpen ? 'var(--accent-muted)' : 'transparent',
+              }}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-                <circle cx="7" cy="7" r="4" />
-                <line x1="10" y1="10" x2="14" y2="14" />
-              </svg>
+              <SearchIcon />
             </button>
 
-            {/* Theme toggle — cycles through available themes */}
             <button
+              type="button"
               onClick={cycleTheme}
-              className="flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150"
+              className={TOOLBAR_ICON_BTN_CLASS}
               style={{ color: 'var(--text-secondary)' }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'var(--bg-hover)';
-                e.currentTarget.style.color = 'var(--text-primary)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = 'var(--text-secondary)';
-              }}
               title={t('toolbar.themeCycleTooltip', { name: t(`editorTheme.${themeDef.id}`) })}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke={themeDef.iconColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <Svg size={14} stroke={themeDef.iconColor}>
                 <path d={themeDef.iconPath} />
-              </svg>
+              </Svg>
             </button>
           </div>
         </div>
@@ -805,57 +753,34 @@ const wordCount = useMemo(() => {
           >
             {showFileTree && (
               <div className="h-full min-h-0 flex flex-col">
-                {/* Sidebar tabs: Files / Outline */}
-                <div
-                  className="flex items-stretch border-b shrink-0"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <button
-                    onClick={() => setSidebarTab('files')}
-                    className="relative flex-1 flex items-center justify-center h-8 text-xs transition-colors"
-                    style={{
-                      color:
-                        sidebarTab === 'files' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      background: sidebarTab === 'files' ? 'var(--bg-base)' : 'transparent',
-                    }}
-                  >
-                    {t('sidebar.tabFiles')}
-                    {sidebarTab === 'files' && (
-                      <span
-                        className="absolute inset-x-0 bottom-0 h-0.5"
-                        style={{ background: 'var(--accent)' }}
-                      />
-                    )}
-                  </button>
-                  <button
-                    onClick={() => setSidebarTab('outline')}
-                    className="relative flex-1 flex items-center justify-center h-8 text-xs transition-colors"
-                    style={{
-                      color:
-                        sidebarTab === 'outline' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      background: sidebarTab === 'outline' ? 'var(--bg-base)' : 'transparent',
-                    }}
-                  >
-                    {t('sidebar.tabOutline')}
-                    {sidebarTab === 'outline' && (
-                      <span
-                        className="absolute inset-x-0 bottom-0 h-0.5"
-                        style={{ background: 'var(--accent)' }}
-                      />
-                    )}
-                  </button>
+                <div className="flex items-stretch border-b shrink-0" style={{ borderColor: 'var(--border)' }}>
+                  {(['files', 'outline'] as const).map((tabKey) => {
+                    const isCurrent = sidebarTab === tabKey;
+                    return (
+                      <button
+                        key={tabKey}
+                        type="button"
+                        onClick={() => setSidebarTab(tabKey)}
+                        className="relative flex-1 flex items-center justify-center h-8 text-xs transition-colors"
+                        style={{
+                          color: isCurrent ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          background: isCurrent ? 'var(--bg-base)' : 'transparent',
+                        }}
+                      >
+                        {t(tabKey === 'files' ? 'sidebar.tabFiles' : 'sidebar.tabOutline')}
+                        {isCurrent && (
+                          <span className="absolute inset-x-0 bottom-0 h-0.5" style={{ background: 'var(--accent)' }} />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {/* Tab content */}
                 <div key={sidebarTab} className="flex-1 min-h-0 overflow-hidden animate-tab-fade-in">
                   {sidebarTab === 'files' ? (
                     <FileTree />
                   ) : (
-                    <TocView
-                      items={tocItems}
-                      activeId={activeTocId}
-                      onItemClick={handleTocItemClick}
-                    />
+                    <TocView items={tocItems} activeId={activeTocId} onItemClick={handleTocItemClick} />
                   )}
                 </div>
               </div>
@@ -864,7 +789,6 @@ const wordCount = useMemo(() => {
 
           {/* Editor area */}
           <div className="flex-1 flex flex-col min-w-0" style={{ background: 'var(--bg-base)' }}>
-            {/* Tab bar —— 卡片页签：活动页签亮起于 bg-elevated，像从内容里长出来 */}
             {tabs.length > 0 && (
               <div
                 ref={tabBarRef}
@@ -879,32 +803,20 @@ const wordCount = useMemo(() => {
                       key={tab.path}
                       data-tab-active={isActive ? 'true' : undefined}
                       onClick={() => setActiveTab(tab.path)}
-                      className="group relative flex items-center gap-2 h-9 px-3.5 text-xs cursor-pointer select-none shrink-0 transition-all duration-150 rounded-t-lg"
+                      className={`group relative flex items-center gap-2 h-9 px-3.5 text-xs cursor-pointer select-none shrink-0 transition-all duration-150 rounded-t-lg ${
+                        isActive ? '' : 'hover:bg-[var(--bg-hover)]'
+                      }`}
                       style={{
                         color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
                         background: isActive ? 'var(--bg-elevated)' : 'transparent',
                         fontWeight: isActive ? 600 : 500,
                       }}
-                      onMouseEnter={(e) => {
-                        if (!isActive) e.currentTarget.style.background = 'var(--bg-hover)';
-                      }}
-                      onMouseLeave={(e) => {
-                        if (!isActive) e.currentTarget.style.background = 'transparent';
-                      }}
                     >
-                      {/* Active tab accent bar */}
                       {isActive && (
-                        <span
-                          className="absolute inset-x-2 top-0 h-[2px] rounded-full"
-                          style={{ background: 'var(--accent)' }}
-                        />
+                        <span className="absolute inset-x-2 top-0 h-[2px] rounded-full" style={{ background: 'var(--accent)' }} />
                       )}
-                      {/* Dirty indicator */}
                       {tab.isDirty && (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ background: 'var(--accent)' }}
-                        />
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />
                       )}
                       <span className="truncate max-w-36">{tab.name}</span>
                       <button
@@ -912,25 +824,14 @@ const wordCount = useMemo(() => {
                         aria-label={`${t('menu.closeTab')}: ${tab.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleCloseTab(tab);
+                          void handleCloseTab(tab);
                         }}
-                        className={`flex items-center justify-center w-4 h-4 rounded transition-all text-xs leading-none ${
+                        className={`flex items-center justify-center w-4 h-4 rounded transition-all text-xs leading-none hover:bg-[var(--accent-muted)] hover:text-[var(--accent)] ${
                           isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
                         }`}
                         style={{ color: 'var(--text-dim)' }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = 'var(--accent-muted)';
-                          e.currentTarget.style.color = 'var(--accent)';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = 'transparent';
-                          e.currentTarget.style.color = 'var(--text-dim)';
-                        }}
                       >
-                        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                          <line x1="2" y1="2" x2="8" y2="8" />
-                          <line x1="8" y1="2" x2="2" y2="8" />
-                        </svg>
+                        <CloseIcon size={10} strokeWidth={1.5} />
                       </button>
                     </div>
                   );
@@ -945,15 +846,10 @@ const wordCount = useMemo(() => {
             >
               {activeTab ? (
                 <>
-                  {/* Source editor */}
                   {(viewMode === 'source' || viewMode === 'split') && (
                     <div
                       className="flex-1 min-w-0"
-                      style={
-                        viewMode === 'split'
-                          ? { borderRight: '1px solid var(--border)' }
-                          : undefined
-                      }
+                      style={viewMode === 'split' ? { borderRight: '1px solid var(--border)' } : undefined}
                     >
                       <EditorWrapper
                         docPath={activeTabPath!}
@@ -963,44 +859,48 @@ const wordCount = useMemo(() => {
                     </div>
                   )}
 
-                  {/* Preview panel */}
                   {(viewMode === 'preview' || viewMode === 'split') && (
                     <div className="flex-1 min-w-0" style={{ background: 'var(--bg-elevated)' }}>
-                      <MarkdownPreview
-                        content={activeTab?.content || ''}
-                        workspaceRoot={root}
-                        docPath={activeTab?.path ?? null}
-                        scrollToRatioRef={viewMode === 'split' ? previewScrollToRatioRef : undefined}
-                        onScrollChange={viewMode === 'split' ? handlePreviewScrollChange : undefined}
-                        onTocChange={setTocItems}
-                        onActiveIdChange={handleActiveTocIdChange}
-                      />
+                      <Suspense fallback={<div className="h-full w-full" style={{ background: 'var(--bg-elevated)' }} />}>
+                        <MarkdownPreview
+                          content={rawActiveContent}
+                          workspaceRoot={root}
+                          docPath={activeTab.path}
+                          scrollToRatioRef={viewMode === 'split' ? previewScrollToRatioRef : undefined}
+                          onScrollChange={viewMode === 'split' ? handlePreviewScrollChange : undefined}
+                          onTocChange={setTocItems}
+                          onActiveIdChange={handleActiveTocIdChange}
+                        />
+                      </Suspense>
                     </div>
                   )}
                 </>
               ) : (
-                <HomePage onOpenCommandPalette={() => setPaletteOpen(true)} />
+                <HomePage onOpenCommandPalette={palette.open} />
               )}
             </div>
           </div>
 
-          {/* Search Panel (right side) — min-h-0 so child overflow-y can scroll */}
+          {/* Search Panel (right side) */}
           <div
             className="shrink-0 self-stretch min-h-0 border-l overflow-hidden"
-            aria-hidden={!showSearchPanel}
-            inert={!showSearchPanel ? true : undefined}
+            aria-hidden={!search.isOpen}
+            inert={!search.isOpen ? true : undefined}
             style={{
-              width: showSearchPanel ? '280px' : '0px',
-              visibility: showSearchPanel ? 'visible' : 'hidden',
+              width: search.isOpen ? '280px' : '0px',
+              visibility: search.isOpen ? 'visible' : 'hidden',
               borderColor: 'var(--border)',
               transition: 'width 0.2s ease, visibility 0.2s ease',
             }}
           >
             <div className="w-[280px] h-full min-h-0 flex flex-col">
-              <SearchPanel isOpen={showSearchPanel} onClose={() => setShowSearchPanel(false)} />
+              {search.everOpened && (
+                <Suspense fallback={<div className="h-full w-full" style={{ background: 'var(--bg-surface)' }} />}>
+                  <SearchPanel isOpen={search.isOpen} onClose={search.close} />
+                </Suspense>
+              )}
             </div>
           </div>
-
         </div>
 
         {/* ===== Status Bar ===== */}
@@ -1016,7 +916,12 @@ const wordCount = useMemo(() => {
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{
-                background: saveStatus === 'error' ? '#e05050' : saveStatus === 'saving' || saveStatus === 'unsaved' ? 'var(--accent)' : 'var(--text-dim)',
+                background:
+                  saveStatus === 'error'
+                    ? '#e05050'
+                    : saveStatus === 'saving' || saveStatus === 'unsaved'
+                      ? 'var(--accent)'
+                      : 'var(--text-dim)',
                 opacity: saveStatus === 'error' || saveStatus === 'saving' || saveStatus === 'unsaved' ? 1 : 0.5,
               }}
             />
@@ -1037,7 +942,9 @@ const wordCount = useMemo(() => {
             <span className="micro-label">{viewModeLabels[viewMode]}</span>
             <span className="micro-label hidden md:inline">{t('status.utf8')}</span>
             <span className="micro-label hidden md:inline">{t('status.markdown')}</span>
-            <span className="micro-label" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>{fontSize}px</span>
+            <span className="micro-label" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+              {fontSize}px
+            </span>
           </span>
         </div>
       </div>

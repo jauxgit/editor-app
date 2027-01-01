@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useInsertionEffect,
   useMemo,
@@ -8,9 +9,14 @@ import {
   type MutableRefObject,
 } from 'react';
 import type { Plugin } from 'unified';
+import remarkGfm from 'remark-gfm';
 import { getFont } from '../../lib/editorFonts';
 import { applyHighlightTheme } from '../../lib/highlightThemes';
-import { rehypeLocalImages, renderMarkdownWithPlugins } from '../../lib/markdown';
+import {
+  rehypeCachedHighlight,
+  rehypeLocalImages,
+  renderMarkdownWithPlugins,
+} from '../../lib/markdownEngine';
 import { rehypeCodeLabels } from '../../lib/rehype-code-labels';
 import { usePlugins } from '../../lib/pluginRegistry';
 import { useEditorStore } from '../../stores/editorStore';
@@ -71,8 +77,13 @@ export function MarkdownPreview({
     if (electronEnabled) {
       plugins.push([rehypeLocalImages, { docPath, workspaceRoot, enabled: true }]);
     }
+    let highlightAdded = false;
     for (const [plugin, opts] of registry.getRehypePlugins()) {
       if (plugin === (rehypeCodeLabels as unknown as Plugin)) {
+        if (!highlightAdded) {
+          plugins.push([rehypeCachedHighlight as unknown as Plugin]);
+          highlightAdded = true;
+        }
         plugins.push([
           plugin,
           { ...(typeof opts === 'object' && opts ? opts : {}), lang: language },
@@ -81,16 +92,42 @@ export function MarkdownPreview({
         plugins.push([plugin, opts]);
       }
     }
+    if (!highlightAdded) {
+      plugins.push([rehypeCachedHighlight as unknown as Plugin]);
+    }
     return plugins;
   }, [docPath, workspaceRoot, electronEnabled, registry.version, language]);
 
+  // 大文档：短防抖 + useDeferredValue，避免每次按键同步解析全量文档阻塞输入
+  const isLargeDoc = content.length > 8000;
+  const deferredContent = useDeferredValue(content);
+  const [settled, setSettled] = useState({ content, large: isLargeDoc });
+  // 仅在大小文档模式切换时（渲染期调整）同步一次，避免小文档每次按键多跑一次渲染
+  if (settled.large !== isLargeDoc) {
+    setSettled({ content, large: isLargeDoc });
+  }
+  useEffect(() => {
+    if (!isLargeDoc) return;
+    const timer = setTimeout(() => setSettled({ content: deferredContent, large: true }), 100);
+    return () => clearTimeout(timer);
+  }, [deferredContent, isLargeDoc]);
+  const renderContent = isLargeDoc ? settled.content : content;
+
+  const remarkPlugins = useMemo(() => {
+    const plugins: [Plugin, unknown?][] = [[remarkGfm as unknown as Plugin]];
+    for (const [plugin, opts] of registry.getRemarkPlugins()) {
+      plugins.push([plugin, opts]);
+    }
+    return plugins;
+  }, [registry.version]);
+
   const html = useMemo(
     () =>
-      renderMarkdownWithPlugins(content, {
-        remarkPlugins: registry.getRemarkPlugins(),
+      renderMarkdownWithPlugins(renderContent, {
+        remarkPlugins,
         rehypePlugins,
       }),
-    [content, registry.version, rehypePlugins],
+    [renderContent, remarkPlugins, rehypePlugins],
   );
   const tocItems = useMemo(() => extractToc(html), [html]);
   const highlightTheme = useEditorStore((s) => s.highlightTheme);
@@ -264,3 +301,5 @@ export function MarkdownPreview({
     </div>
   );
 }
+
+export default MarkdownPreview;

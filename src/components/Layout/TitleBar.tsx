@@ -11,24 +11,51 @@ import {
   saveActiveTab,
 } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
+import { BrandMarkIcon, WindowControlIcon } from '../Common/Icons';
 
-interface MenuItem {
-  id: string;
-  label: string;
-  shortcut?: string;
-  action?: () => void;
-  divider?: boolean;
-}
+type MenuEntry =
+  | { id: string; label: string; shortcut?: string; action: () => void; divider?: false }
+  | { id: string; divider: true };
 
 interface MenuGroup {
   id: string;
   label: string;
-  items: MenuItem[];
+  items: MenuEntry[];
 }
 
 interface Props {
   onOpenPalette: () => void;
   onOpenPluginManager: () => void;
+}
+
+type EditorView = NonNullable<ReturnType<typeof getActiveEditorView>>;
+
+function withFocusedEditor(fn: (view: EditorView) => void) {
+  const view = getActiveEditorView();
+  if (!view) return;
+  view.focus();
+  fn(view);
+}
+
+function copySelection(cut: boolean) {
+  const view = getActiveEditorView();
+  if (!view) return;
+  if (cut) view.focus();
+  const { from, to } = view.state.selection.main;
+  if (from === to) return;
+  navigator.clipboard.writeText(view.state.sliceDoc(from, to));
+  if (cut) view.dispatch({ changes: { from, to, insert: '' } });
+}
+
+async function pasteClipboard() {
+  const view = getActiveEditorView();
+  if (!view) return;
+  view.focus();
+  try {
+    view.dispatch(view.state.replaceSelection(await navigator.clipboard.readText()));
+  } catch {
+    document.execCommand('paste');
+  }
 }
 
 export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
@@ -46,7 +73,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
   const isMac = platform === 'darwin';
   const isWindows = platform === 'win32';
 
-  // 窗口最大化状态监听
+  const selectMenu = useCallback((id: string | null) => {
+    setAnimOpen(null);
+    setOpenMenu(id);
+  }, []);
+
   useEffect(() => {
     const api = window.electronAPI;
     if (!api) return;
@@ -63,150 +94,43 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
     api.isWindowMaximized().then(setIsMaximized).catch(() => {});
   }, []);
 
-  // 窗口控制按钮
-  const handleMinimize = () => window.electronAPI?.minimizeWindow();
-  const handleMaximize = () => {
-    void window.electronAPI?.maximizeWindow().then(syncMaximizedState);
-  };
-  const handleClose = () => window.electronAPI?.closeWindow();
-
-  // 下拉菜单开启动画：openMenu 变化 → 下一帧触发 visible
-  useEffect(() => {
-    if (openMenu) {
-      setAnimOpen(null);
-      requestAnimationFrame(() => setAnimOpen(openMenu));
-    } else {
-      setAnimOpen(null);
-    }
-  }, [openMenu]);
-
-  // 点击外部关闭下拉
+  // 下拉菜单开启帧动画 + 点击外部 / ESC 关闭
   useEffect(() => {
     if (!openMenu) return;
-    const handler = (e: MouseEvent) => {
+    const animRaf = requestAnimationFrame(() => setAnimOpen(openMenu));
+    const onMouseDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
+        selectMenu(null);
       }
     };
-    requestAnimationFrame(() => document.addEventListener('mousedown', handler));
-    return () => document.removeEventListener('mousedown', handler);
-  }, [openMenu]);
-
-  // ESC 关闭下拉
-  useEffect(() => {
-    if (!openMenu) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') selectMenu(null);
     };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [openMenu]);
+    const listenRaf = requestAnimationFrame(() => document.addEventListener('mousedown', onMouseDown));
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(animRaf);
+      cancelAnimationFrame(listenRaf);
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenu, selectMenu]);
 
-  // ===== 文件菜单动作 =====
-  const openFileDialog = () => {
-    void openFileFromDialog();
-  };
-
-  const openFolderDialog = () => {
-    void openFolderFromDialog();
-  };
-
-  const newFile = () => {
-    void createNewDocument();
-  };
-
-  const saveFile = () => {
-    void saveActiveTab();
-  };
-
-  // ===== 编辑菜单动作 =====
-  const execUndo = () => {
-    const v = getActiveEditorView();
-    if (v) {
-      v.focus();
-      undo(v);
-    }
-  };
-  const execRedo = () => {
-    const v = getActiveEditorView();
-    if (v) {
-      v.focus();
-      redo(v);
-    }
-  };
-
-  const execCut = () => {
-    const v = getActiveEditorView();
-    if (!v) return;
-    v.focus();
-    const sel = v.state.selection.main;
-    if (sel.from === sel.to) return;
-    const text = v.state.sliceDoc(sel.from, sel.to);
-    navigator.clipboard.writeText(text);
-    v.dispatch({ changes: { from: sel.from, to: sel.to, insert: '' } });
-  };
-
-  const execCopy = () => {
-    const v = getActiveEditorView();
-    if (!v) return;
-    const sel = v.state.selection.main;
-    if (sel.from === sel.to) return;
-    const text = v.state.sliceDoc(sel.from, sel.to);
-    navigator.clipboard.writeText(text);
-  };
-
-  const execPaste = async () => {
-    const v = getActiveEditorView();
-    if (!v) return;
-    v.focus();
-    try {
-      const text = await navigator.clipboard.readText();
-      v.dispatch(v.state.replaceSelection(text));
-    } catch {
-      document.execCommand('paste');
-    }
-  };
-
-  const execFind = () => {
-    const v = getActiveEditorView();
-    if (v) {
-      v.focus();
-      openSearchPanel(v);
-    }
-  };
-  const execReplace = () => {
-    const v = getActiveEditorView();
-    if (v) {
-      v.focus();
-      openSearchPanel(v);
-    }
-  };
+  const openFind = () => withFocusedEditor((v) => openSearchPanel(v));
 
   const menuGroups: MenuGroup[] = [
     {
       id: 'file',
       label: t('menu.file'),
       items: [
-        { id: 'new-file', label: t('menu.newFile'), shortcut: 'Ctrl+N', action: newFile },
-        { id: 'sep0', divider: true, label: '' },
-        { id: 'open-file', label: t('menu.openFile'), shortcut: 'Ctrl+O', action: openFileDialog },
-        {
-          id: 'open-folder',
-          label: t('menu.openFolder'),
-          shortcut: 'Ctrl+Shift+O',
-          action: openFolderDialog,
-        },
-        { id: 'save', label: t('menu.save'), shortcut: 'Ctrl+S', action: saveFile },
-        { id: 'sep1', divider: true, label: '' },
-        {
-          id: 'close-tab',
-          label: t('menu.closeTab'),
-          shortcut: 'Ctrl+W',
-          action: () => {
-            void closeActiveTab();
-          },
-        },
-        { id: 'sep2', divider: true, label: '' },
+        { id: 'new-file', label: t('menu.newFile'), shortcut: 'Ctrl+N', action: () => void createNewDocument() },
+        { id: 'sep0', divider: true },
+        { id: 'open-file', label: t('menu.openFile'), shortcut: 'Ctrl+O', action: () => void openFileFromDialog() },
+        { id: 'open-folder', label: t('menu.openFolder'), shortcut: 'Ctrl+Shift+O', action: () => void openFolderFromDialog() },
+        { id: 'save', label: t('menu.save'), shortcut: 'Ctrl+S', action: () => void saveActiveTab() },
+        { id: 'sep1', divider: true },
+        { id: 'close-tab', label: t('menu.closeTab'), shortcut: 'Ctrl+W', action: () => void closeActiveTab() },
+        { id: 'sep2', divider: true },
         { id: 'exit', label: t('menu.exit'), action: () => window.close() },
       ],
     },
@@ -214,15 +138,15 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       id: 'edit',
       label: t('menu.edit'),
       items: [
-        { id: 'undo', label: t('menu.undo'), shortcut: 'Ctrl+Z', action: execUndo },
-        { id: 'redo', label: t('menu.redo'), shortcut: 'Ctrl+Shift+Z', action: execRedo },
-        { id: 'sep3', divider: true, label: '' },
-        { id: 'cut', label: t('menu.cut'), shortcut: 'Ctrl+X', action: execCut },
-        { id: 'copy', label: t('menu.copy'), shortcut: 'Ctrl+C', action: execCopy },
-        { id: 'paste', label: t('menu.paste'), shortcut: 'Ctrl+V', action: execPaste },
-        { id: 'sep4', divider: true, label: '' },
-        { id: 'find', label: t('menu.find'), shortcut: 'Ctrl+F', action: execFind },
-        { id: 'replace', label: t('menu.replace'), shortcut: 'Ctrl+H', action: execReplace },
+        { id: 'undo', label: t('menu.undo'), shortcut: 'Ctrl+Z', action: () => withFocusedEditor((v) => undo(v)) },
+        { id: 'redo', label: t('menu.redo'), shortcut: 'Ctrl+Shift+Z', action: () => withFocusedEditor((v) => redo(v)) },
+        { id: 'sep3', divider: true },
+        { id: 'cut', label: t('menu.cut'), shortcut: 'Ctrl+X', action: () => copySelection(true) },
+        { id: 'copy', label: t('menu.copy'), shortcut: 'Ctrl+C', action: () => copySelection(false) },
+        { id: 'paste', label: t('menu.paste'), shortcut: 'Ctrl+V', action: () => void pasteClipboard() },
+        { id: 'sep4', divider: true },
+        { id: 'find', label: t('menu.find'), shortcut: 'Ctrl+F', action: openFind },
+        { id: 'replace', label: t('menu.replace'), shortcut: 'Ctrl+H', action: openFind },
       ],
     },
     {
@@ -230,57 +154,54 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       label: t('menu.view'),
       items: [
         { id: 'toggle-file-tree', label: t('menu.toggleFileTree'), action: toggleFileTree },
-        { id: 'sep5', divider: true, label: '' },
+        { id: 'sep5', divider: true },
         { id: 'source-mode', label: t('menu.sourceMode'), action: () => setViewMode('source') },
         { id: 'preview-mode', label: t('menu.previewMode'), action: () => setViewMode('preview') },
         { id: 'split-mode', label: t('menu.splitMode'), action: () => setViewMode('split') },
-        { id: 'sep6', divider: true, label: '' },
+        { id: 'sep6', divider: true },
         { id: 'toggle-theme', label: t('menu.toggleTheme'), action: cycleTheme },
-        { id: 'sep7', divider: true, label: '' },
-        {
-          id: 'command-palette',
-          label: t('menu.commandPalette'),
-          shortcut: 'Ctrl+Shift+P',
-          action: () => {
-            onOpenPalette();
-            setOpenMenu(null);
-          },
-        },
+        { id: 'sep7', divider: true },
+        { id: 'command-palette', label: t('menu.commandPalette'), shortcut: 'Ctrl+Shift+P', action: onOpenPalette },
       ],
     },
     {
       id: 'help',
       label: t('menu.help'),
       items: [
-        {
-          id: 'settings',
-          label: t('menu.settings'),
-          action: () => window.dispatchEvent(new CustomEvent('open-settings')),
-        },
-        { id: 'sep9', divider: true, label: '' },
+        { id: 'settings', label: t('menu.settings'), action: () => window.dispatchEvent(new CustomEvent('open-settings')) },
+        { id: 'sep9', divider: true },
         { id: 'plugin-manager', label: t('menu.pluginManager'), action: onOpenPluginManager },
-        { id: 'sep8', divider: true, label: '' },
-        {
-          id: 'about',
-          label: t('menu.about'),
-          action: () => window.dispatchEvent(new CustomEvent('open-about')),
-        },
+        { id: 'sep8', divider: true },
+        { id: 'about', label: t('menu.about'), action: () => window.dispatchEvent(new CustomEvent('open-about')) },
       ],
     },
   ];
 
-  const handleMenuClick = (menuId: string) => {
-    setOpenMenu(openMenu === menuId ? null : menuId);
-  };
-
-  const handleMenuHover = (menuId: string) => {
-    if (openMenu) setOpenMenu(menuId);
-  };
-
-  const handleItemClick = (item: MenuItem) => {
-    item.action?.();
-    setOpenMenu(null);
-  };
+  const windowControls = [
+    {
+      key: 'min',
+      label: t('window.minimize'),
+      kind: 'minimize' as const,
+      onClick: () => window.electronAPI?.minimizeWindow(),
+      extraClass: '',
+    },
+    {
+      key: 'max',
+      label: isMaximized ? t('window.restore') : t('window.maximize'),
+      kind: isMaximized ? ('restore' as const) : ('maximize' as const),
+      onClick: () => {
+        void window.electronAPI?.maximizeWindow().then(syncMaximizedState);
+      },
+      extraClass: '',
+    },
+    {
+      key: 'close',
+      label: t('window.close'),
+      kind: 'close' as const,
+      onClick: () => window.electronAPI?.closeWindow(),
+      extraClass: 'titlebar-win-close',
+    },
+  ];
 
   return (
     <div
@@ -298,12 +219,7 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
         style={{ WebkitAppRegion: 'no-drag' }}
       >
         <span className="relative shrink-0" style={{ width: 18, height: 18 }}>
-          <svg width="18" height="18" viewBox="0 0 46 46" fill="none">
-            <path d="M7 11a6 6 0 0 1 6-6h14L39 17v18a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V11z" fill="var(--bg-elevated)" stroke="var(--border)" strokeWidth="2" />
-            <path d="M27 5l12 12h-9a3 3 0 0 1-3-3V5z" fill="var(--accent)" />
-            <line x1="14" y1="24" x2="32" y2="24" stroke="var(--text-dim)" strokeWidth="2.5" strokeLinecap="round" />
-            <line x1="14" y1="30" x2="27" y2="30" stroke="var(--text-dim)" strokeWidth="2.5" strokeLinecap="round" opacity="0.6" />
-          </svg>
+          <BrandMarkIcon />
         </span>
         <span
           className="text-[13px] font-semibold tracking-tight"
@@ -323,8 +239,10 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
               <button
                 type="button"
                 data-open={isOpen ? 'true' : undefined}
-                onClick={() => handleMenuClick(menu.id)}
-                onMouseEnter={() => handleMenuHover(menu.id)}
+                onClick={() => selectMenu(isOpen ? null : menu.id)}
+                onMouseEnter={() => {
+                  if (openMenu) selectMenu(menu.id);
+                }}
                 className="titlebar-menu-trigger px-2.5 py-1 rounded-md transition-all duration-100 text-xs whitespace-nowrap"
               >
                 {menu.label}
@@ -355,18 +273,15 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => handleItemClick(item)}
+                        onClick={() => {
+                          item.action();
+                          selectMenu(null);
+                        }}
                         className="titlebar-dropdown-item w-full flex items-center justify-between px-3 py-1.5 mx-0 text-left text-xs rounded-md transition-colors duration-75"
                       >
                         <span>{item.label}</span>
                         {item.shortcut && (
-                          <span
-                            data-sc
-                            style={{
-                              fontSize: '11px',
-                              marginLeft: '24px',
-                            }}
-                          >
+                          <span data-sc style={{ fontSize: '11px', marginLeft: '24px' }}>
                             {formatShortcut(item.shortcut)}
                           </span>
                         )}
@@ -385,80 +300,19 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
 
       {/* Window control buttons — Electron frameless (Windows only) */}
       {isElectron && isWindows && (
-        <div
-          className="flex items-center h-full shrink-0"
-          style={{ WebkitAppRegion: 'no-drag' }}
-        >
-          <button
-            type="button"
-            title={t('window.minimize')}
-            aria-label={t('window.minimize')}
-            onClick={handleMinimize}
-            className="titlebar-win-btn flex items-center justify-center w-[46px] h-full transition-colors"
-          >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 10 10"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.2"
+        <div className="flex items-center h-full shrink-0" style={{ WebkitAppRegion: 'no-drag' }}>
+          {windowControls.map((ctrl) => (
+            <button
+              key={ctrl.key}
+              type="button"
+              title={ctrl.label}
+              aria-label={ctrl.label}
+              onClick={ctrl.onClick}
+              className={`titlebar-win-btn ${ctrl.extraClass} flex items-center justify-center w-[46px] h-full transition-colors`.trim()}
             >
-              <line x1="2" y1="5" x2="8" y2="5" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            title={isMaximized ? t('window.restore') : t('window.maximize')}
-            aria-label={isMaximized ? t('window.restore') : t('window.maximize')}
-            onClick={handleMaximize}
-            className="titlebar-win-btn flex items-center justify-center w-[46px] h-full transition-colors"
-          >
-            {isMaximized ? (
-              <svg
-                width="10"
-                height="10"
-                viewBox="0 0 10 10"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.2"
-              >
-                <rect x="1.5" y="3.5" width="5" height="5" rx="1" />
-                <path d="M3.5 3.5V2a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1v3.5a1 1 0 0 1-1 1H6.5" />
-              </svg>
-            ) : (
-              <svg
-                width="10"
-                height="10"
-                viewBox="0 0 10 10"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.2"
-              >
-                <rect x="2" y="2" width="6" height="6" rx="1" />
-              </svg>
-            )}
-          </button>
-          <button
-            type="button"
-            title={t('window.close')}
-            aria-label={t('window.close')}
-            onClick={handleClose}
-            className="titlebar-win-btn titlebar-win-close flex items-center justify-center w-[46px] h-full transition-colors"
-          >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 10 10"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-            >
-              <line x1="2" y1="2" x2="8" y2="8" />
-              <line x1="8" y1="2" x2="2" y2="8" />
-            </svg>
-          </button>
+              <WindowControlIcon kind={ctrl.kind} />
+            </button>
+          ))}
         </div>
       )}
     </div>

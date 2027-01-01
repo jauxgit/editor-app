@@ -3,6 +3,7 @@ import { getActiveEditorView, joinPath, namesCollide, writeNamedFile } from './c
 import { useEditorStore } from '../stores/editorStore'
 import { useToastStore } from '../stores/toastStore'
 import { nextUntitledId, type TabInfo, useWorkspaceStore } from '../stores/workspaceStore'
+import { parentDir } from './pathUtils'
 
 function t(key: string, params?: Record<string, string | number>) {
   return translate(useEditorStore.getState().language, key, params)
@@ -10,10 +11,6 @@ function t(key: string, params?: Record<string, string | number>) {
 
 function showError(messageKey: string, detail?: string, params?: Record<string, string | number>) {
   useToastStore.getState().showToast({ type: 'error', message: t(messageKey, params), detail })
-}
-
-function parentDir(path: string): string {
-  return path.substring(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
 }
 
 /** Illegal filename characters on Windows + path separators. */

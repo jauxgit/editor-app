@@ -4,6 +4,13 @@ import { useEffect, useReducer } from 'react';
 import type { Plugin } from 'unified';
 import type { Command } from './commands';
 
+/** 惰性语言加载器：首次需要时才动态 import 对应语言包 */
+export interface LazyLanguageLoader {
+  /** 共享缓存键：同一插件内相同 key 只创建一次 LanguageSupport 实例 */
+  key: string;
+  load: () => Promise<LanguageSupport>;
+}
+
 export interface MarkEditPlugin {
   id: string;
   name: string;
@@ -21,6 +28,12 @@ export interface MarkEditPlugin {
 
   /** 文件扩展名 → 全文件语言支持（如 .java → java()） */
   fileExtensions?: Record<string, LanguageSupport>;
+
+  /** 惰性代码块语言加载器（按需动态 import，避免进入首屏包） */
+  codeLanguageLoaders?: Record<string, LazyLanguageLoader>;
+
+  /** 惰性文件扩展名语言加载器（按需动态 import，避免进入首屏包） */
+  fileExtensionLoaders?: Record<string, LazyLanguageLoader>;
 
   /** remark/rehype 管线插件 */
   remarkPlugins?: [Plugin, unknown?][];
@@ -53,6 +66,8 @@ export class PluginRegistry {
   private listeners = new Set<() => void>();
   private _version = 0;
   private externalLoadToken = 0;
+  private languageCache = new Map<string, LanguageSupport>();
+  private languagePromises = new Map<string, Promise<LanguageSupport | null>>();
 
   get version() {
     return this._version;
@@ -93,9 +108,21 @@ export class PluginRegistry {
   }
 
   unregister(id: string) {
+    this.clearLanguageCache(id);
     this.plugins.delete(id);
     this.activeIds.delete(id);
     this.changed();
+  }
+
+  /** 清除某插件命名空间下的已缓存语言包与在途加载记录 */
+  private clearLanguageCache(pluginId: string) {
+    const prefix = `${pluginId}:`;
+    for (const key of [...this.languageCache.keys()]) {
+      if (key.startsWith(prefix)) this.languageCache.delete(key);
+    }
+    for (const key of [...this.languagePromises.keys()]) {
+      if (key.startsWith(prefix)) this.languagePromises.delete(key);
+    }
   }
 
   get(id: string): MarkEditPlugin | undefined {
@@ -154,7 +181,14 @@ export class PluginRegistry {
     const result: Record<string, LanguageSupport> = {};
     for (const id of this.activeIds) {
       const p = this.plugins.get(id);
-      if (p?.codeLanguages) Object.assign(result, p.codeLanguages);
+      if (!p) continue;
+      if (p.codeLanguages) Object.assign(result, p.codeLanguages);
+      if (p.codeLanguageLoaders) {
+        for (const [name, loader] of Object.entries(p.codeLanguageLoaders)) {
+          const lang = this.languageCache.get(`${p.id}:${loader.key}`);
+          if (lang) result[name] = lang;
+        }
+      }
     }
     return result;
   }
@@ -173,17 +207,112 @@ export class PluginRegistry {
     const result: Record<string, LanguageSupport> = {};
     for (const id of this.activeIds) {
       const p = this.plugins.get(id);
-      if (p?.fileExtensions) Object.assign(result, p.fileExtensions);
+      if (!p) continue;
+      if (p.fileExtensions) Object.assign(result, p.fileExtensions);
+      if (p.fileExtensionLoaders) {
+        for (const [ext, loader] of Object.entries(p.fileExtensionLoaders)) {
+          const lang = this.languageCache.get(`${p.id}:${loader.key}`);
+          if (lang) result[ext] = lang;
+        }
+      }
     }
     return result;
   }
 
   /** 根据文件路径查找对应的全文件 LanguageSupport，无匹配返回 null */
   getFileLanguage(path: string): LanguageSupport | null {
-    const ext = '.' + path.split('.').pop()?.toLowerCase();
-    if (!ext || ext === '.') return null;
+    const ext = fileExtensionOf(path);
+    if (!ext) return null;
     const map = this.getFileExtensions();
     return map[ext] ?? null;
+  }
+
+  /** 通知语言包已加载完成（触发编辑器 Compartment 热更新） */
+  notifyLanguageLoaded() {
+    this.changed();
+  }
+
+  private loadLanguage(
+    plugin: MarkEditPlugin,
+    loader: LazyLanguageLoader,
+  ): Promise<LanguageSupport | null> {
+    const key = `${plugin.id}:${loader.key}`;
+    const cached = this.languageCache.get(key);
+    if (cached) return Promise.resolve(cached);
+    const pending = this.languagePromises.get(key);
+    if (pending) return pending;
+    const promise = loader
+      .load()
+      .then((lang) => {
+        // 插件被注销/重载清空缓存后，旧的在途加载不得回写过期语言包
+        if (this.languagePromises.get(key) !== promise) return lang;
+        this.languageCache.set(key, lang);
+        this.notifyLanguageLoaded();
+        return lang;
+      })
+      .catch((err) => {
+        console.error(`[plugin] failed to load language ${key}:`, err);
+        return null;
+      })
+      .finally(() => {
+        if (this.languagePromises.get(key) === promise) this.languagePromises.delete(key);
+      });
+    this.languagePromises.set(key, promise);
+    return promise;
+  }
+
+  /** 该文件扩展名是否注册了惰性语言加载器 */
+  hasFileLanguageLoader(path: string): boolean {
+    const ext = fileExtensionOf(path);
+    if (!ext) return false;
+    for (const id of this.activeIds) {
+      const p = this.plugins.get(id);
+      if (p?.fileExtensionLoaders?.[ext]) return true;
+    }
+    return false;
+  }
+
+  /** 按文件路径异步加载代码语言（已加载或不存在时返回当前结果） */
+  async ensureFileLanguage(path: string): Promise<LanguageSupport | null> {
+    const loaded = this.getFileLanguage(path);
+    if (loaded) return loaded;
+    const ext = fileExtensionOf(path);
+    if (!ext) return null;
+    for (const id of this.activeIds) {
+      const p = this.plugins.get(id);
+      const loader = p?.fileExtensionLoaders?.[ext];
+      if (p && loader) {
+        const lang = await this.loadLanguage(p, loader);
+        if (lang) return lang;
+      }
+    }
+    return null;
+  }
+
+  /** 按名称异步加载代码块语言（Markdown 围栏语言按需点亮） */
+  async ensureCodeLanguages(names: Iterable<string>): Promise<void> {
+    const wanted = new Set<string>();
+    for (const name of names) {
+      const key = String(name).toLowerCase();
+      if (key) wanted.add(key);
+    }
+    if (wanted.size === 0) return;
+    const pending: Promise<LanguageSupport | null>[] = [];
+    const scheduled = new Set<string>();
+    for (const id of this.activeIds) {
+      const p = this.plugins.get(id);
+      if (!p) continue;
+      for (const name of wanted) {
+        if (p.codeLanguages?.[name]) continue;
+        const loader = p.codeLanguageLoaders?.[name];
+        if (!loader) continue;
+        const key = `${p.id}:${loader.key}`;
+        if (this.languageCache.has(key) || scheduled.has(key)) continue;
+        scheduled.add(key);
+        pending.push(this.loadLanguage(p, loader));
+      }
+    }
+    if (pending.length > 0) await Promise.all(pending);
   }
 
   /** 收集所有激活插件的 remark 插件 */
@@ -236,6 +365,7 @@ export class PluginRegistry {
       }
     }
     for (const id of externalIds) {
+      this.clearLanguageCache(id);
       this.activeIds.delete(id);
       this.plugins.delete(id);
     }
@@ -324,6 +454,14 @@ export class PluginRegistry {
 }
 
 export const pluginRegistry = new PluginRegistry();
+
+function fileExtensionOf(path: string): string | null {
+  const dot = path.lastIndexOf('.');
+  if (dot < 0) return null;
+  const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  if (dot < slash) return null;
+  return path.slice(dot).toLowerCase();
+}
 
 /** React hook：订阅插件注册表变更 */
 export function usePlugins(): PluginRegistry {
