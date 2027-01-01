@@ -1,0 +1,245 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: '版本号递增策略（custom 时读取下方自定义版本号）'
+        type: choice
+        required: true
+        default: 'patch'
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      version:
+        description: '自定义版本号（仅 bump=custom 时生效，例如 1.9.0 或 2.0.0-beta.1）'
+        type: string
+        required: false
+        default: ''
+      platforms:
+        description: '打包目标平台'
+        type: choice
+        required: true
+        default: 'windows'
+        options:
+          - windows
+          - all
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve Version & Verify
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      platforms: ${{ steps.meta.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Resolve release version from tag or dispatch input
+        id: meta
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          RELEASE_BUMP: ${{ inputs.bump }}
+          RELEASE_CUSTOM_VERSION: ${{ inputs.version }}
+          RELEASE_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          export PACKAGE_VERSION
+          RESULT="$(node scripts/resolve-release-version.mjs)"
+          echo "Resolved release: $RESULT"
+          VERSION="$(node -e "console.log(JSON.parse(process.argv[1]).version)" "$RESULT")"
+          TAG="$(node -e "console.log(JSON.parse(process.argv[1]).tag)" "$RESULT")"
+          PRERELEASE="$(node -e "console.log(JSON.parse(process.argv[1]).prerelease)" "$RESULT")"
+          PLATFORMS="${RELEASE_PLATFORMS:-windows}"
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "prerelease=$PRERELEASE"
+            echo "platforms=$PLATFORMS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck & Vite build
+        run: npm run build:check
+
+      - name: Syntax check Electron scripts
+        run: node --check electron/main.js && node --check electron/preload.cjs
+
+      - name: Run unit tests
+        run: node --test tests/*.test.mjs
+
+  build-windows:
+    name: Build Windows NSIS (.exe)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Inject release version into temporary package.json
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$env:RELEASE_VERSION" --no-git-tag-version --allow-same-version
+        shell: pwsh
+
+      - name: Build & package Windows installer
+        shell: pwsh
+        run: |
+          npm run build
+          npx electron-builder --win nsis --x64 --publish never
+
+      - name: Verify installer output
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem -Path release -Filter "*.exe" -File
+          if (-not $exes -or $exes.Count -eq 0) {
+            throw "No Windows .exe installer produced in release/"
+          }
+          $exes | Format-Table Name, Length
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows
+          path: release/*.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (.dmg)
+    needs: prepare
+    if: needs.prepare.outputs.platforms == 'all'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Inject release version into temporary package.json
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Build & package macOS DMG
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run build && npx electron-builder --mac dmg --publish never
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos
+          path: release/*.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (.AppImage)
+    needs: prepare
+    if: needs.prepare.outputs.platforms == 'all'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Inject release version into temporary package.json
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Build & package Linux AppImage
+        run: npm run build && npx electron-builder --linux AppImage --x64 --publish never
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux
+          path: release/*.AppImage
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-macos, build-linux]
+    if: |
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          (cd dist-release && sha256sum *) > SHA256SUMS.txt
+          mv SHA256SUMS.txt dist-release/SHA256SUMS.txt
+          cat dist-release/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          FLAGS=(--title "$RELEASE_TAG" --generate-notes)
+          if [ "$RELEASE_PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          else
+            FLAGS+=(--latest)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist-release/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist-release/* --target "$TARGET_SHA" "${FLAGS[@]}"
+          fi
