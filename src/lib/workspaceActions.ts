@@ -1,5 +1,6 @@
 import { translate } from './i18n'
 import { getActiveEditorView, joinPath, namesCollide, writeNamedFile } from './commands'
+import { getActiveEditorAdapter } from './editorAdapter'
 import { useEditorStore } from '../stores/editorStore'
 import { useToastStore } from '../stores/toastStore'
 import { nextUntitledId, type TabInfo, useWorkspaceStore } from '../stores/workspaceStore'
@@ -13,8 +14,13 @@ function showError(messageKey: string, detail?: string, params?: Record<string, 
   useToastStore.getState().showToast({ type: 'error', message: t(messageKey, params), detail })
 }
 
-/** Illegal filename characters on Windows + path separators. */
-const INVALID_NAME_RE = /[<>:"/\\|?*\x00-\x1f]/
+/** Illegal filename characters on Windows + path separators + control chars. */
+function hasInvalidNameChar(name: string): boolean {
+  for (let i = 0; i < name.length; i++) {
+    if (name.charCodeAt(i) <= 0x1f) return true
+  }
+  return /[<>:"/\\|?*]/.test(name)
+}
 
 /** Normalize user-entered name: trim, strip path seps, default .md if no extension. */
 export function normalizeNewFileName(raw: string): string | null {
@@ -23,18 +29,27 @@ export function normalizeNewFileName(raw: string): string | null {
   // Reject path segments
   if (name.includes('/') || name.includes('\\')) return null
   if (name === '.' || name === '..') return null
-  if (INVALID_NAME_RE.test(name)) return null
+  if (hasInvalidNameChar(name)) return null
   if (!name.includes('.')) name = `${name}.md`
   return name
 }
 
-/** Sync active CM6 doc into the workspace store only for the active tab. */
-function flushEditorContentToTab(tab: TabInfo): TabInfo {
+/**
+ * Sync active editor (CM6 source or TipTap WYSIWYG) into the workspace store.
+ * Only applies to the currently active tab.
+ */
+export function flushEditorContentToTab(tab: TabInfo): TabInfo {
   const store = useWorkspaceStore.getState()
   if (store.activeTabPath !== tab.path) return tab
-  const view = getActiveEditorView()
-  if (!view) return tab
-  const content = view.state.doc.toString()
+  let content: string
+  const adapter = getActiveEditorAdapter(tab.path)
+  if (adapter) {
+    content = adapter.getMarkdown()
+  } else {
+    const view = getActiveEditorView()
+    if (!view) return tab
+    content = view.state.doc.toString()
+  }
   if (content === tab.content) return tab
   store.updateContent(tab.path, content)
   return { ...tab, content, isDirty: tab.isUntitled ? true : content !== tab.savedContent }
@@ -90,7 +105,8 @@ export function openRecentFolder(path: string): boolean {
  * Always open a virtual untitled tab (even when a workspace root is open).
  * First save must go through Save As.
  */
-export async function createNewDocument(_dir?: string): Promise<string | null> {
+export async function createNewDocument(dir?: string): Promise<string | null> {
+  void dir
   const store = useWorkspaceStore.getState()
   const id = nextUntitledId()
   store.openUntitled(id)
@@ -134,7 +150,7 @@ export async function createNamedFileInDir(dir: string, rawName: string): Promis
 export async function renameEntry(oldPath: string, newName: string): Promise<string | null> {
   if (!window.electronAPI) return null
   const trimmed = newName.trim()
-  if (!trimmed || INVALID_NAME_RE.test(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
+  if (!trimmed || hasInvalidNameChar(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
     showError('toast.invalidFileName')
     return null
   }

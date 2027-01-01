@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { commands } from '../../lib/commands';
+import { getActiveEditorAdapter, isMarkdownFile, type TocItem } from '../../lib/editorAdapter';
 import { editorFonts } from '../../lib/editorFonts';
 import { editorThemes, getTheme } from '../../lib/editorThemes';
 import { highlightThemes } from '../../lib/highlightThemes';
-import { useT } from '../../lib/i18n';
+import { formatShortcut, useT } from '../../lib/i18n';
 import { countWordsFast } from '../../lib/markdown';
 import { usePlugins } from '../../lib/pluginRegistry';
 import {
@@ -20,15 +21,14 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useToastStore } from '../../stores/toastStore';
 import type { TabInfo } from '../../stores/workspaceStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { CloseIcon, SearchIcon, SidebarToggleIcon, Svg, ViewModeIcon } from '../Common/Icons';
+import { CloseIcon, CodeIcon, SearchIcon, SidebarToggleIcon, Svg, ViewModeIcon } from '../Common/Icons';
 import { EditorWrapper } from '../Editor/EditorWrapper';
 import { FileTree } from '../FileTree/FileTree';
 import { TocView } from '../FileTree/TocView';
 import { HomePage } from '../Home/HomePage';
-import type { TocItem } from '../Preview/MarkdownPreview';
 import { TitleBar } from './TitleBar';
 
-const MarkdownPreview = lazy(() => import('../Preview/MarkdownPreview'));
+const MarkdownRichEditor = lazy(() => import('../Editor/MarkdownRichEditor'));
 const CommandPalette = lazy(() => import('./CommandPalette'));
 const PluginManager = lazy(() => import('../Settings/PluginManager'));
 const SettingsDialog = lazy(() => import('../Settings/SettingsDialog'));
@@ -37,7 +37,7 @@ const SearchPanel = lazy(() =>
   import('../Search/SearchPanel').then((m) => ({ default: m.SearchPanel })),
 );
 
-const VIEW_MODES = ['source', 'preview', 'split'] as const;
+const VIEW_MODES = ['wysiwyg', 'source'] as const;
 const IMAGE_DROP_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
 const TOOLBAR_ICON_BTN_CLASS =
   'flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150 shrink-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]';
@@ -61,9 +61,22 @@ function useLazyModal() {
   return { isOpen, everOpened, setIsOpen, setEverOpened, open, close };
 }
 
+function syncActiveAdapterToStore() {
+  const ws = useWorkspaceStore.getState();
+  const current = ws.openTabs.find((item) => item.path === ws.activeTabPath);
+  if (!current) return;
+  const adapter = getActiveEditorAdapter(current.path);
+  if (!adapter) return;
+  const md = adapter.getMarkdown();
+  if (md !== current.content) {
+    ws.updateContent(current.path, md);
+  }
+}
+
 /** 注册所有命令面板命令（保留在轻量 AppLayout 侧，确保 CommandPalette 懒加载前快捷键与命令可用） */
 function useRegisterCommands() {
   const setViewMode = useEditorStore((s) => s.setViewMode);
+  const toggleViewMode = useEditorStore((s) => s.toggleViewMode);
   const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
   const setTheme = useEditorStore((s) => s.setTheme);
   const setHighlightTheme = useEditorStore((s) => s.setHighlightTheme);
@@ -114,9 +127,9 @@ function useRegisterCommands() {
       cmd('editor.font-size.increase', t('cmd.editor.increaseFontSize'), catEditor, ['zoom', 'bigger'], () => setFontSize(Math.min(24, fontSize + 1)), { shortcut: 'Ctrl++' }),
       cmd('editor.font-size.decrease', t('cmd.editor.decreaseFontSize'), catEditor, ['zoom', 'smaller'], () => setFontSize(Math.max(10, fontSize - 1)), { shortcut: 'Ctrl+-' }),
       cmd('editor.font-size.reset', t('cmd.editor.resetFontSize'), catEditor, ['zoom', 'default'], () => setFontSize(14)),
-      cmd('view.source', t('cmd.view.source'), catView, ['edit', 'markdown'], () => setViewMode('source')),
-      cmd('view.preview', t('cmd.view.preview'), catView, ['render'], () => setViewMode('preview')),
-      cmd('view.split', t('cmd.view.split'), catView, ['side by side'], () => setViewMode('split')),
+      cmd('view.wysiwyg', t('cmd.view.wysiwyg'), catView, ['rich', 'wysiwyg', 'markdown', 'preview'], () => { syncActiveAdapterToStore(); setViewMode('wysiwyg'); }),
+      cmd('view.source', t('cmd.view.source'), catView, ['edit', 'markdown', 'source'], () => { syncActiveAdapterToStore(); setViewMode('source'); }),
+      cmd('view.toggle-mode', t('cmd.view.toggleMode'), catView, ['switch', 'wysiwyg', 'source'], () => { syncActiveAdapterToStore(); toggleViewMode(); }, { shortcut: 'Ctrl+/' }),
       cmd('view.toggle-file-tree', t('cmd.view.toggleFileTree'), catView, ['sidebar', 'explorer'], toggleFileTree),
       cmd('view.search', t('cmd.view.search'), catView, ['find', 'grep'], () => window.dispatchEvent(new CustomEvent('toggle-search-panel')), { shortcut: 'Ctrl+Shift+F' }),
       ...editorThemes.map((et) => cmd(`theme.editor.${et.id}`, t(`editorTheme.${et.id}`), t('cmd.category.editorTheme'), ['theme', et.id], () => setTheme(et.id))),
@@ -126,7 +139,7 @@ function useRegisterCommands() {
       cmd('language.zh', `${catLang}: ${t('language.zh')}`, catLang, ['chinese', 'locale'], () => setLanguage('zh')),
       ...registry.getAllCommands(),
     ]);
-  }, [activeTabPath, autoSave, fontSize, language, registry, registryVersion, setAutoSave, setFont, setFontSize, setHighlightTheme, setLanguage, setTheme, setViewMode, t, tabs.length, toggleFileTree]);
+  }, [activeTabPath, autoSave, fontSize, language, registry, registryVersion, setAutoSave, setFont, setFontSize, setHighlightTheme, setLanguage, setTheme, setViewMode, t, tabs.length, toggleFileTree, toggleViewMode]);
 }
 
 function resolveDroppedPath(file: File | null | undefined): string {
@@ -163,8 +176,6 @@ export function AppLayout() {
   const [dragKind, setDragKind] = useState<'file' | 'folder' | 'mixed'>('file');
 
   const tabBarRef = useRef<HTMLDivElement>(null);
-  const editorScrollToRatioRef = useRef<((ratio: number) => void) | null>(null);
-  const previewScrollToRatioRef = useRef<((ratio: number) => void) | null>(null);
   const t = useT();
   const tRef = useRef(t);
   useEffect(() => {
@@ -188,6 +199,7 @@ export function AppLayout() {
 
   const viewMode = useEditorStore((s) => s.viewMode);
   const setViewMode = useEditorStore((s) => s.setViewMode);
+  const toggleViewMode = useEditorStore((s) => s.toggleViewMode);
   const showFileTree = useEditorStore((s) => s.showFileTree);
   const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
   const sidebarWidth = useEditorStore((s) => s.sidebarWidth);
@@ -211,22 +223,29 @@ export function AppLayout() {
   const activeTab = tabs.find((tab) => tab.path === activeTabPath);
   const rawActiveContent = activeTab?.content ?? '';
   const deferredContent = useDeferredValue(rawActiveContent);
+  const isMd = isMarkdownFile(activeTab?.path, activeTab?.isUntitled);
+  const effectiveMode = isMd ? (viewMode === 'source' ? 'source' : 'wysiwyg') : 'source';
 
   const isNarrowViewport = windowWidth < 1024;
-  const reservedMainWidth = viewMode === 'split' ? 380 : 280;
   const maxAllowedSidebarWidth = Math.max(
     180,
-    Math.min(windowWidth / 2, windowWidth - (search.isOpen ? 280 : 0) - reservedMainWidth),
+    Math.min(windowWidth / 2, windowWidth - (search.isOpen ? 280 : 0) - 280),
   );
   const effectiveSidebarWidth = Math.min(sidebarWidth, maxAllowedSidebarWidth);
 
-  const handleEditorScrollChange = useCallback((ratio: number) => {
-    previewScrollToRatioRef.current?.(ratio);
-  }, []);
+  const handleSwitchViewMode = useCallback(
+    (mode: 'wysiwyg' | 'source') => {
+      syncActiveAdapterToStore();
+      setViewMode(mode);
+    },
+    [setViewMode],
+  );
 
-  const handlePreviewScrollChange = useCallback((ratio: number) => {
-    editorScrollToRatioRef.current?.(ratio);
-  }, []);
+  const handleToggleViewMode = useCallback(() => {
+    if (!isMd) return;
+    syncActiveAdapterToStore();
+    toggleViewMode();
+  }, [isMd, toggleViewMode]);
 
   const handleToggleFileTree = useCallback(() => {
     if (!showFileTree && isNarrowViewport) search.close();
@@ -296,16 +315,11 @@ export function AppLayout() {
 
   const tocClickLockUntil = useRef(0);
 
-  const handleTocItemClick = useCallback(
-    (id: string) => {
-      if (viewMode === 'source') return;
-      setActiveTocId(id);
-      tocClickLockUntil.current = Date.now() + 450;
-      const heading = document.querySelector('.markdown-preview')?.querySelector(`#${CSS.escape(id)}`);
-      heading?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    },
-    [viewMode],
-  );
+  const handleTocItemClick = useCallback((id: string, index: number) => {
+    setActiveTocId(id);
+    tocClickLockUntil.current = Date.now() + 450;
+    getActiveEditorAdapter()?.scrollToHeading?.(id, index);
+  }, []);
 
   const handleActiveTocIdChange = useCallback((id: string | null) => {
     if (Date.now() < tocClickLockUntil.current) return;
@@ -362,7 +376,8 @@ export function AppLayout() {
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       const action =
-        e.shiftKey && key === 'p' ? togglePalette
+        !e.shiftKey && !e.altKey && (e.key === '/' || e.code === 'Slash') ? handleToggleViewMode
+        : e.shiftKey && key === 'p' ? togglePalette
         : !e.shiftKey && key === 'o' ? () => void openFileFromDialog()
         : e.shiftKey && key === 'o' ? () => void openFolderFromDialog()
         : !e.shiftKey && key === 'n' ? () => void createNewDocument()
@@ -375,7 +390,7 @@ export function AppLayout() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleSearchPanel, togglePalette]);
+  }, [handleToggleSearchPanel, handleToggleViewMode, togglePalette]);
 
   // 侧边栏右边框拖拽调整宽度
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -435,6 +450,38 @@ export function AppLayout() {
       for (const [ev, handler] of listeners) window.removeEventListener(ev, handler);
     };
   }, [about.open, handleToggleSearchPanel, pluginManager.open, settings.open]);
+
+  // 搜索跳转：若懒加载编辑器尚未挂载完成，短重试直到适配器就绪
+  useEffect(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const onGotoLine = (e: Event) => {
+      const detail = (e as CustomEvent<{ line?: number; query?: string; path?: string }>).detail;
+      if (!detail?.line) return;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      const resolveTarget = () => useWorkspaceStore.getState().activeTabPath ?? detail.path;
+      if (getActiveEditorAdapter(resolveTarget())) return;
+      let attempts = 0;
+      const poll = () => {
+        const adapter = getActiveEditorAdapter(resolveTarget());
+        if (adapter?.scrollToLine) {
+          adapter.scrollToLine(detail.line!, detail.query);
+          return;
+        }
+        if (++attempts < 15) {
+          retryTimer = setTimeout(poll, 100);
+        }
+      };
+      retryTimer = setTimeout(poll, 100);
+    };
+    window.addEventListener('editor:goto-line', onGotoLine);
+    return () => {
+      window.removeEventListener('editor:goto-line', onGotoLine);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, []);
 
   // 拖拽文件/文件夹到窗口
   useEffect(() => {
@@ -619,11 +666,16 @@ export function AppLayout() {
     return () => timers.forEach(clearTimeout);
   }, [tabs, autoSave, autoSaveDelay, t, setSaveStatus, showToast]);
 
-  const viewModeLabels: Record<string, string> = {
+  const viewModeLabels: Record<'wysiwyg' | 'source', string> = {
+    wysiwyg: t('toolbar.wysiwyg'),
     source: t('toolbar.source'),
-    preview: t('toolbar.preview'),
-    split: t('toolbar.split'),
   };
+  const displayedTocItems = activeTab && isMd ? tocItems : [];
+  const activeModeLabel = activeTab
+    ? isMd
+      ? viewModeLabels[effectiveMode]
+      : t('toolbar.codeFileBadge')
+    : '';
 
   const saveStatusLabel = useMemo(() => {
     if (!autoSave) return t('status.autoSaveOff');
@@ -675,28 +727,46 @@ export function AppLayout() {
             <SidebarToggleIcon open={showFileTree} />
           </button>
 
-          {/* View mode segmented control */}
-          <div
-            className="flex rounded-lg overflow-hidden p-0.5 shrink-0"
-            style={{ border: '1px solid var(--border)', background: 'var(--bg-base)' }}
-          >
-            {VIEW_MODES.map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setViewMode(mode)}
-                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs rounded-md transition-all duration-150 whitespace-nowrap"
+          {/* View mode segmented control (Markdown) / Code badge */}
+          {activeTab && (
+            isMd ? (
+              <div
+                className="flex rounded-lg overflow-hidden p-0.5 shrink-0"
+                style={{ border: '1px solid var(--border)', background: 'var(--bg-base)' }}
+                title={formatShortcut('Ctrl+/')}
+              >
+                {VIEW_MODES.map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => handleSwitchViewMode(mode)}
+                    aria-pressed={effectiveMode === mode}
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs rounded-md transition-all duration-150 whitespace-nowrap"
+                    style={{
+                      color: effectiveMode === mode ? 'var(--accent-contrast)' : 'var(--text-dim)',
+                      background: effectiveMode === mode ? 'var(--accent)' : 'transparent',
+                      fontWeight: effectiveMode === mode ? 600 : 500,
+                    }}
+                  >
+                    <ViewModeIcon mode={mode} />
+                    <span>{viewModeLabels[mode]}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div
+                className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md shrink-0"
                 style={{
-                  color: viewMode === mode ? 'var(--accent-contrast)' : 'var(--text-dim)',
-                  background: viewMode === mode ? 'var(--accent)' : 'transparent',
-                  fontWeight: viewMode === mode ? 600 : 500,
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-base)',
+                  color: 'var(--text-secondary)',
                 }}
               >
-                <ViewModeIcon mode={mode} />
-                <span>{viewModeLabels[mode]}</span>
-              </button>
-            ))}
-          </div>
+                <CodeIcon size={12} strokeWidth={1.5} />
+                <span>{t('toolbar.codeFileBadge')}</span>
+              </div>
+            )
+          )}
 
           <span
             className="micro-label min-w-0 flex-1 truncate normal-case tracking-normal max-sm:hidden"
@@ -780,7 +850,7 @@ export function AppLayout() {
                   {sidebarTab === 'files' ? (
                     <FileTree />
                   ) : (
-                    <TocView items={tocItems} activeId={activeTocId} onItemClick={handleTocItemClick} />
+                    <TocView items={displayedTocItems} activeId={activeTocId} onItemClick={handleTocItemClick} />
                   )}
                 </div>
               </div>
@@ -839,42 +909,30 @@ export function AppLayout() {
               </div>
             )}
 
-            {/* Editor / Preview */}
+            {/* Editor */}
             <div
               className="flex-1 flex overflow-hidden"
               style={tabs.length > 0 ? { background: 'var(--bg-elevated)' } : undefined}
             >
               {activeTab ? (
-                <>
-                  {(viewMode === 'source' || viewMode === 'split') && (
-                    <div
-                      className="flex-1 min-w-0"
-                      style={viewMode === 'split' ? { borderRight: '1px solid var(--border)' } : undefined}
-                    >
-                      <EditorWrapper
-                        docPath={activeTabPath!}
-                        scrollToRatioRef={viewMode === 'split' ? editorScrollToRatioRef : undefined}
-                        onScrollChange={viewMode === 'split' ? handleEditorScrollChange : undefined}
+                effectiveMode === 'wysiwyg' ? (
+                  <div className="flex-1 min-w-0">
+                    <Suspense fallback={<div className="h-full w-full" style={{ background: 'var(--bg-elevated)' }} />}>
+                      <MarkdownRichEditor
+                        key={activeTab.path}
+                        docPath={activeTab.path}
+                        workspaceRoot={root}
+                        onTocChange={setTocItems}
+                        onActiveIdChange={handleActiveTocIdChange}
+                        onSwitchToSource={() => handleSwitchViewMode('source')}
                       />
-                    </div>
-                  )}
-
-                  {(viewMode === 'preview' || viewMode === 'split') && (
-                    <div className="flex-1 min-w-0" style={{ background: 'var(--bg-elevated)' }}>
-                      <Suspense fallback={<div className="h-full w-full" style={{ background: 'var(--bg-elevated)' }} />}>
-                        <MarkdownPreview
-                          content={rawActiveContent}
-                          workspaceRoot={root}
-                          docPath={activeTab.path}
-                          scrollToRatioRef={viewMode === 'split' ? previewScrollToRatioRef : undefined}
-                          onScrollChange={viewMode === 'split' ? handlePreviewScrollChange : undefined}
-                          onTocChange={setTocItems}
-                          onActiveIdChange={handleActiveTocIdChange}
-                        />
-                      </Suspense>
-                    </div>
-                  )}
-                </>
+                    </Suspense>
+                  </div>
+                ) : (
+                  <div className="flex-1 min-w-0">
+                    <EditorWrapper docPath={activeTab.path} />
+                  </div>
+                )
               ) : (
                 <HomePage onOpenCommandPalette={palette.open} />
               )}
@@ -939,9 +997,9 @@ export function AppLayout() {
           <span className="micro-label shrink-0 whitespace-nowrap">{saveStatusLabel}</span>
 
           <span className="ml-auto flex items-center gap-3 sm:gap-5 shrink-0 whitespace-nowrap">
-            <span className="micro-label">{viewModeLabels[viewMode]}</span>
+            {activeModeLabel && <span className="micro-label">{activeModeLabel}</span>}
             <span className="micro-label hidden md:inline">{t('status.utf8')}</span>
-            <span className="micro-label hidden md:inline">{t('status.markdown')}</span>
+            {isMd && <span className="micro-label hidden md:inline">{t('status.markdown')}</span>}
             <span className="micro-label" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
               {fontSize}px
             </span>

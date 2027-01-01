@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import type { TocItem } from '../Preview/MarkdownPreview';
+import type { TocItem } from '../../lib/editorAdapter';
 import { useT } from '../../lib/i18n';
 
 interface Props {
   items: TocItem[];
   activeId: string | null;
-  onItemClick: (id: string) => void;
+  onItemClick: (id: string, index: number) => void;
 }
 
 /**
@@ -33,15 +33,15 @@ export function TocView({ items, activeId, onItemClick }: Props) {
 
   return (
     <div ref={listRef} className="h-full min-h-0 overflow-y-auto overscroll-contain py-1">
-      {items.map((item) => (
+      {items.map((item, index) => (
         <a
-          key={item.id}
+          key={`${item.id}-${index}`}
           href={`#${item.id}`}
           data-toc-id={item.id}
           className={`toc-link toc-level-${item.level} ${activeId === item.id ? 'toc-active' : ''}`}
           onClick={(e) => {
             e.preventDefault();
-            onItemClick(item.id);
+            onItemClick(item.id, index);
           }}
         >
           {item.text}

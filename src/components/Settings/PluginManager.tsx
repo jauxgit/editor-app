@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useT } from '../../lib/i18n';
+import { formatShortcut, useT } from '../../lib/i18n';
 import { pluginRegistry, usePlugins } from '../../lib/pluginRegistry';
 import { useEditorStore } from '../../stores/editorStore';
 import { Modal, ModalCloseButton } from '../Common/Modal';
@@ -59,6 +59,18 @@ export function PluginManager({ isOpen, onClose }: Props) {
           {t('plugin.title')}
         </h2>
         <ModalCloseButton onClick={onClose} ariaLabel={t('about.close')} />
+      </div>
+
+      {/* Mode compatibility notice */}
+      <div
+        className="px-5 py-2.5 text-xs border-b leading-relaxed"
+        style={{
+          borderColor: 'var(--border-light)',
+          background: 'var(--bg-surface)',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        {t('plugin.modeNotice', { shortcut: formatShortcut('Ctrl+/') })}
       </div>
 
       {/* Plugin list */}

@@ -1,5 +1,5 @@
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown, markdownKeymap, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState, type Extension } from '@codemirror/state';
@@ -16,6 +16,11 @@ import {
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { warmEditorTheme, warmSyntaxHighlight } from '../../lib/cm6Theme';
 import { removeActiveEditorView, setActiveEditorView } from '../../lib/commands';
+import {
+  registerActiveEditorAdapter,
+  unregisterActiveEditorAdapter,
+  type ActiveEditorAdapter,
+} from '../../lib/editorAdapter';
 import { getFont } from '../../lib/editorFonts';
 import { extractFenceLanguages } from '../../lib/markdown';
 import { PluginRegistry, usePlugins } from '../../lib/pluginRegistry';
@@ -242,8 +247,88 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
     viewRef.current = view;
     setActiveEditorView(view);
 
+    const adapter: ActiveEditorAdapter = {
+      kind: 'cm6',
+      docPath,
+      getMarkdown: () => view.state.doc.toString(),
+      focus: () => view.focus(),
+      undo: () => undo(view),
+      redo: () => redo(view),
+      insertText: (text) => {
+        view.dispatch(view.state.replaceSelection(text));
+        view.focus();
+      },
+      getSelectedText: () => {
+        const { from, to } = view.state.selection.main;
+        return view.state.sliceDoc(from, to);
+      },
+      deleteSelection: () => {
+        const sel = view.state.selection.main;
+        if (sel.empty) return false;
+        view.dispatch(view.state.replaceSelection(''));
+        view.focus();
+        return true;
+      },
+      selectAll: () => {
+        view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+        view.focus();
+      },
+      scrollToHeading: (_id, index) => {
+        const doc = view.state.doc;
+        let targetLine = 1;
+        let seen = 0;
+        let fence = '';
+        for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+          const text = doc.line(lineNo).text;
+          const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(text);
+          if (fence) {
+            if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) {
+              fence = '';
+            }
+            continue;
+          }
+          if (fenceMatch) {
+            fence = fenceMatch[1];
+            continue;
+          }
+          if (/^ {0,3}#{1,6}[ \t]/.test(text)) {
+            if (seen === index) {
+              targetLine = lineNo;
+              break;
+            }
+            seen++;
+          }
+        }
+        const line = doc.line(Math.max(1, Math.min(targetLine, doc.lines)));
+        view.dispatch({
+          selection: { anchor: line.from, head: line.from + line.text.length },
+          scrollIntoView: true,
+        });
+        view.focus();
+      },
+      scrollToLine: (line, query) => {
+        const doc = view.state.doc;
+        const clamped = Math.max(1, Math.min(Math.round(line) || 1, doc.lines));
+        let anchor = doc.line(clamped).from;
+        let head = anchor;
+        if (query) {
+          const full = doc.toString();
+          let hit = full.indexOf(query, anchor);
+          if (hit < 0) hit = full.indexOf(query);
+          if (hit >= 0) {
+            anchor = hit;
+            head = hit + query.length;
+          }
+        }
+        view.dispatch({ selection: { anchor, head }, scrollIntoView: true });
+        view.focus();
+      },
+    };
+    registerActiveEditorAdapter(adapter);
+
     return () => {
       flushPendingEdit(view);
+      unregisterActiveEditorAdapter(adapter);
       removeActiveEditorView(view);
       view.destroy();
       if (viewRef.current === view) viewRef.current = null;
