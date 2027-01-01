@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../../lib/i18n'
-import { useEditorStore } from '../../stores/editorStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import type { SearchResult } from '../../types/electron'
 
@@ -107,13 +106,13 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
 
       setTimeout(() => {
         window.dispatchEvent(new CustomEvent('editor:goto-line', {
-          detail: { line: result.line },
+          detail: { line: result.line, query: query.trim(), path: openPath },
         }))
       }, 100)
     } catch {
       // 文件可能已被删除
     }
-  }, [openFile])
+  }, [openFile, query])
 
   return (
     <div

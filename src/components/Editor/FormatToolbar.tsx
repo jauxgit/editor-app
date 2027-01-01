@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
+import type { Editor } from '@tiptap/core'
 import { formatShortcut, useT } from '../../lib/i18n'
 
 interface Props {
-  view: EditorView
+  view?: EditorView
+  richEditor?: Editor
+  validateLink?: (href: string) => boolean
   /** 选区起点相对于视口的 top/bottom/left 坐标 */
   top: number
   bottom?: number
@@ -11,16 +14,17 @@ interface Props {
   onClose: () => void
 }
 
-type FormatAction = (view: EditorView) => void
-
-interface FormatButton {
+interface ToolbarButton {
+  id: string
   label: string
   titleKey: string
   shortcut?: string
-  action: FormatAction
+  active?: boolean
+  isLink?: boolean
+  run: () => void
 }
 
-/** 在选中文本前后包裹指定字符串 */
+/** 在选中文本前后包裹指定字符串（CM6 源码模式） */
 function wrapSelection(view: EditorView, before: string, after: string) {
   const { from, to } = view.state.selection.main
   const text = view.state.sliceDoc(from, to)
@@ -31,12 +35,11 @@ function wrapSelection(view: EditorView, before: string, after: string) {
   view.focus()
 }
 
-/** 在每行前加前缀 */
+/** 在每行前加前缀（CM6 源码模式） */
 function prefixLines(view: EditorView, prefix: string) {
   const { from, to } = view.state.selection.main
   const text = view.state.sliceDoc(from, to)
-  const lines = text.split('\n')
-  const newText = lines.map((l) => prefix + l).join('\n')
+  const newText = text.split('\n').map((l) => prefix + l).join('\n')
   view.dispatch({
     changes: { from, to, insert: newText },
     selection: { anchor: from, head: from + newText.length },
@@ -44,39 +47,23 @@ function prefixLines(view: EditorView, prefix: string) {
   view.focus()
 }
 
-/** 在当前行/选中区域前插入 heading */
+/** 在当前行前循环插入或取消 heading（CM6 源码模式） */
 function insertHeading(view: EditorView) {
-  const { from, to } = view.state.selection.main
+  const { from } = view.state.selection.main
   const line = view.state.doc.lineAt(from)
   const text = view.state.sliceDoc(line.from, line.to)
-  // 检测当前 heading 级别并递增/重置
   const match = text.match(/^(#{1,6})\s/)
   if (match) {
     const level = match[1].length
-    if (level >= 6) {
-      // 已到最大，移除 heading
-      const newText = text.replace(/^#{1,6}\s/, '')
-      view.dispatch({
-        changes: { from: line.from, to: line.to, insert: newText },
-        selection: { anchor: line.from },
-      })
-    } else {
-      const newText = text.replace(/^(#+)\s/, '#'.repeat(level + 1) + ' ')
-      view.dispatch({
-        changes: { from: line.from, to: line.to, insert: newText },
-        selection: { anchor: line.from },
-      })
-    }
+    const newText = level >= 6 ? text.replace(/^#{1,6}\s/, '') : text.replace(/^(#+)\s/, '#'.repeat(level + 1) + ' ')
+    view.dispatch({ changes: { from: line.from, to: line.to, insert: newText }, selection: { anchor: line.from } })
   } else {
-    view.dispatch({
-      changes: { from: line.from, insert: '### ' },
-      selection: { anchor: line.from },
-    })
+    view.dispatch({ changes: { from: line.from, insert: '### ' }, selection: { anchor: line.from } })
   }
   view.focus()
 }
 
-/** 插入链接（Electron 禁用 window.prompt，由工具栏内联输入提供 URL） */
+/** 插入链接 Markdown（CM6 源码模式） */
 function applyLinkMarkdown(view: EditorView, rawUrl: string) {
   const url = rawUrl.trim()
   if (!url) return
@@ -90,27 +77,7 @@ function applyLinkMarkdown(view: EditorView, rawUrl: string) {
   view.focus()
 }
 
-const buttons: FormatButton[] = [
-  { label: 'B', titleKey: 'format.bold', shortcut: 'Mod+B', action: (v) => wrapSelection(v, '**', '**') },
-  { label: 'I', titleKey: 'format.italic', shortcut: 'Mod+I', action: (v) => wrapSelection(v, '*', '*') },
-  { label: '`', titleKey: 'format.inlineCode', action: (v) => wrapSelection(v, '`', '`') },
-  { label: '🔗', titleKey: 'format.link', action: () => {} },
-  { label: '#', titleKey: 'format.heading', action: insertHeading },
-  { label: '•', titleKey: 'format.unorderedList', action: (v) => prefixLines(v, '- ') },
-  { label: '1.', titleKey: 'format.orderedList', action: (v) => prefixLines(v, '1. ') },
-  { label: '☐', titleKey: 'format.taskList', action: (v) => prefixLines(v, '- [ ] ') },
-  { label: '❝', titleKey: 'format.blockquote', action: (v) => prefixLines(v, '> ') },
-  { label: '—', titleKey: 'format.hr', action: (v) => {
-    const { from } = v.state.selection.main
-    v.dispatch({
-      changes: { from, insert: '\n---\n' },
-      selection: { anchor: from + 5 },
-    })
-    v.focus()
-  }},
-]
-
-export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
+export function FormatToolbar({ view, richEditor, validateLink, top, bottom, left, onClose }: Props) {
   const t = useT()
   const ref = useRef<HTMLDivElement>(null)
   const linkInputRef = useRef<HTMLInputElement>(null)
@@ -118,20 +85,26 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
   const [linkMode, setLinkMode] = useState(false)
   const [linkUrl, setLinkUrl] = useState('https://')
   const [pos, setPos] = useState(() => ({
-    left: Math.max(8, Math.min(left, window.innerWidth - 320)),
+    left: Math.max(8, Math.min(left, window.innerWidth - 360)),
     top: top < 56 ? (bottom ?? top + 20) + 6 : Math.max(8, top - 44),
     placedBelow: top < 56,
   }))
 
+  const focusEditor = useCallback(() => {
+    if (view) view.focus()
+    else richEditor?.commands.focus()
+  }, [view, richEditor])
+
   useEffect(() => {
-    requestAnimationFrame(() => setVisible(true))
+    const raf = requestAnimationFrame(() => setVisible(true))
+    return () => cancelAnimationFrame(raf)
   }, [])
 
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const margin = 8
-    const toolbarWidth = el.offsetWidth || 312
+    const toolbarWidth = el.offsetWidth || 340
     const toolbarHeight = el.offsetHeight || 38
 
     const clampedLeft = Math.max(margin, Math.min(left, window.innerWidth - toolbarWidth - margin))
@@ -144,52 +117,103 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
 
   useEffect(() => {
     if (!linkMode) return
-    requestAnimationFrame(() => {
+    const raf = requestAnimationFrame(() => {
       linkInputRef.current?.focus()
       linkInputRef.current?.select()
     })
+    return () => cancelAnimationFrame(raf)
   }, [linkMode])
 
-  // 点击外部关闭
   useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
+    const onMouseDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
+    }
+    const raf = requestAnimationFrame(() => document.addEventListener('mousedown', onMouseDown))
+    return () => {
+      cancelAnimationFrame(raf)
+      document.removeEventListener('mousedown', onMouseDown)
+    }
+  }, [onClose])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (linkMode) {
+        setLinkMode(false)
+        focusEditor()
+      } else {
         onClose()
       }
     }
-    requestAnimationFrame(() => document.addEventListener('mousedown', handler))
-    return () => document.removeEventListener('mousedown', handler)
-  }, [onClose])
-
-  // ESC 关闭
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (linkMode) {
-          setLinkMode(false)
-          view.focus()
-        } else {
-          onClose()
-        }
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [onClose, linkMode, view])
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [focusEditor, linkMode, onClose])
 
   const confirmLink = useCallback(() => {
-    if (linkUrl.trim()) {
-      applyLinkMarkdown(view, linkUrl)
-    } else {
-      view.focus()
+    const trimmed = linkUrl.trim()
+    if (richEditor) {
+      if (!trimmed) {
+        richEditor.chain().focus().extendMarkRange('link').unsetLink().run()
+      } else if (!validateLink || validateLink(trimmed)) {
+        richEditor.chain().focus().extendMarkRange('link').setLink({ href: trimmed }).run()
+      } else {
+        richEditor.commands.focus()
+      }
+    } else if (view) {
+      if (trimmed) applyLinkMarkdown(view, trimmed)
+      else view.focus()
     }
     onClose()
-  }, [linkUrl, onClose, view])
+  }, [linkUrl, onClose, richEditor, validateLink, view])
 
   const cancelLink = useCallback(() => {
     setLinkMode(false)
-    view.focus()
-  }, [view])
+    focusEditor()
+  }, [focusEditor])
+
+  const buttons: ToolbarButton[] = richEditor
+    ? [
+        { id: 'bold', label: 'B', titleKey: 'format.bold', shortcut: 'Mod+B', active: richEditor.isActive('bold'), run: () => richEditor.chain().focus().toggleBold().run() },
+        { id: 'italic', label: 'I', titleKey: 'format.italic', shortcut: 'Mod+I', active: richEditor.isActive('italic'), run: () => richEditor.chain().focus().toggleItalic().run() },
+        { id: 'strike', label: 'S', titleKey: 'format.strikethrough', active: richEditor.isActive('strike'), run: () => richEditor.chain().focus().toggleStrike().run() },
+        { id: 'code', label: '`', titleKey: 'format.inlineCode', active: richEditor.isActive('code'), run: () => richEditor.chain().focus().toggleCode().run() },
+        { id: 'link', label: '🔗', titleKey: 'format.link', active: richEditor.isActive('link'), isLink: true, run: () => {} },
+        { id: 'h1', label: 'H1', titleKey: 'format.h1', active: richEditor.isActive('heading', { level: 1 }), run: () => richEditor.chain().focus().toggleHeading({ level: 1 }).run() },
+        { id: 'h2', label: 'H2', titleKey: 'format.h2', active: richEditor.isActive('heading', { level: 2 }), run: () => richEditor.chain().focus().toggleHeading({ level: 2 }).run() },
+        { id: 'h3', label: 'H3', titleKey: 'format.h3', active: richEditor.isActive('heading', { level: 3 }), run: () => richEditor.chain().focus().toggleHeading({ level: 3 }).run() },
+        { id: 'ul', label: '•', titleKey: 'format.unorderedList', active: richEditor.isActive('bulletList'), run: () => richEditor.chain().focus().toggleBulletList().run() },
+        { id: 'ol', label: '1.', titleKey: 'format.orderedList', active: richEditor.isActive('orderedList'), run: () => richEditor.chain().focus().toggleOrderedList().run() },
+        { id: 'task', label: '☐', titleKey: 'format.taskList', active: richEditor.isActive('taskList'), run: () => richEditor.chain().focus().toggleTaskList().run() },
+        { id: 'quote', label: '❝', titleKey: 'format.blockquote', active: richEditor.isActive('blockquote'), run: () => richEditor.chain().focus().toggleBlockquote().run() },
+        { id: 'codeBlock', label: '</>', titleKey: 'format.codeBlock', active: richEditor.isActive('codeBlock'), run: () => richEditor.chain().focus().toggleCodeBlock().run() },
+        { id: 'table', label: '⊞', titleKey: 'format.table', active: richEditor.isActive('table'), run: () => richEditor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+        { id: 'hr', label: '—', titleKey: 'format.hr', run: () => richEditor.chain().focus().setHorizontalRule().run() },
+      ]
+    : view
+      ? [
+          { id: 'bold', label: 'B', titleKey: 'format.bold', shortcut: 'Mod+B', run: () => wrapSelection(view, '**', '**') },
+          { id: 'italic', label: 'I', titleKey: 'format.italic', shortcut: 'Mod+I', run: () => wrapSelection(view, '*', '*') },
+          { id: 'code', label: '`', titleKey: 'format.inlineCode', run: () => wrapSelection(view, '`', '`') },
+          { id: 'link', label: '🔗', titleKey: 'format.link', isLink: true, run: () => {} },
+          { id: 'heading', label: '#', titleKey: 'format.heading', run: () => insertHeading(view) },
+          { id: 'ul', label: '•', titleKey: 'format.unorderedList', run: () => prefixLines(view, '- ') },
+          { id: 'ol', label: '1.', titleKey: 'format.orderedList', run: () => prefixLines(view, '1. ') },
+          { id: 'task', label: '☐', titleKey: 'format.taskList', run: () => prefixLines(view, '- [ ] ') },
+          { id: 'quote', label: '❝', titleKey: 'format.blockquote', run: () => prefixLines(view, '> ') },
+          {
+            id: 'hr',
+            label: '—',
+            titleKey: 'format.hr',
+            run: () => {
+              const { from } = view.state.selection.main
+              view.dispatch({ changes: { from, insert: '\n---\n' }, selection: { anchor: from + 5 } })
+              view.focus()
+            },
+          },
+        ]
+      : []
+
+  if (buttons.length === 0) return null
 
   return (
     <div
@@ -247,10 +271,8 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
             onClick={cancelLink}
             title={t('format.cancelLink')}
             aria-label={t('format.cancelLink')}
-            className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors"
+            className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: 'var(--text-secondary)' }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)' }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
           >
             ✕
           </button>
@@ -262,29 +284,26 @@ export function FormatToolbar({ view, top, bottom, left, onClose }: Props) {
             : t(btn.titleKey)
           return (
             <button
-              key={btn.label}
+              key={btn.id}
               type="button"
               title={btnTitle}
               aria-label={btnTitle}
+              aria-pressed={btn.active || undefined}
               onMouseDown={(e) => {
                 e.preventDefault()
-                if (btn.label === '🔗') {
-                  setLinkUrl('https://')
+                if (btn.isLink) {
+                  const existingHref = richEditor?.getAttributes('link')?.href
+                  setLinkUrl(typeof existingHref === 'string' && existingHref ? existingHref : 'https://')
                   setLinkMode(true)
                 } else {
-                  btn.action(view)
+                  btn.run()
                   onClose()
                 }
               }}
-              className="flex items-center justify-center w-7 h-7 rounded-md text-xs font-medium transition-colors duration-75"
-              style={{ color: 'var(--text-secondary)' }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'var(--accent)';
-                e.currentTarget.style.color = 'var(--accent-contrast)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = 'var(--text-secondary)';
+              className="flex items-center justify-center min-w-7 h-7 px-1.5 rounded-md text-xs font-medium transition-colors duration-75 hover:bg-[var(--accent)] hover:text-[var(--accent-contrast)]"
+              style={{
+                background: btn.active ? 'var(--accent-muted)' : 'transparent',
+                color: btn.active ? 'var(--accent-ink)' : 'var(--text-secondary)',
               }}
             >
               {btn.label}

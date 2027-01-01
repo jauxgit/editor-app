@@ -1,7 +1,7 @@
-import { redo, undo } from '@codemirror/commands';
 import { openSearchPanel } from '@codemirror/search';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getActiveEditorView } from '../../lib/commands';
+import { getActiveEditorAdapter } from '../../lib/editorAdapter';
 import { formatShortcut, useT } from '../../lib/i18n';
 import {
   closeActiveTab,
@@ -11,6 +11,7 @@ import {
   saveActiveTab,
 } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { BrandMarkIcon, WindowControlIcon } from '../Common/Icons';
 
 type MenuEntry =
@@ -28,31 +29,34 @@ interface Props {
   onOpenPluginManager: () => void;
 }
 
-type EditorView = NonNullable<ReturnType<typeof getActiveEditorView>>;
-
-function withFocusedEditor(fn: (view: EditorView) => void) {
-  const view = getActiveEditorView();
-  if (!view) return;
-  view.focus();
-  fn(view);
+function flushActiveAdapter() {
+  const ws = useWorkspaceStore.getState();
+  const active = ws.openTabs.find((tab) => tab.path === ws.activeTabPath);
+  if (!active) return;
+  const adapter = getActiveEditorAdapter(active.path);
+  if (!adapter) return;
+  const md = adapter.getMarkdown();
+  if (md !== active.content) {
+    ws.updateContent(active.path, md);
+  }
 }
 
 function copySelection(cut: boolean) {
-  const view = getActiveEditorView();
-  if (!view) return;
-  if (cut) view.focus();
-  const { from, to } = view.state.selection.main;
-  if (from === to) return;
-  navigator.clipboard.writeText(view.state.sliceDoc(from, to));
-  if (cut) view.dispatch({ changes: { from, to, insert: '' } });
+  const adapter = getActiveEditorAdapter();
+  if (!adapter) return;
+  if (cut) adapter.focus();
+  const text = adapter.getSelectedText();
+  if (!text) return;
+  void navigator.clipboard.writeText(text);
+  if (cut) adapter.deleteSelection();
 }
 
 async function pasteClipboard() {
-  const view = getActiveEditorView();
-  if (!view) return;
-  view.focus();
+  const adapter = getActiveEditorAdapter();
+  if (!adapter) return;
+  adapter.focus();
   try {
-    view.dispatch(view.state.replaceSelection(await navigator.clipboard.readText()));
+    adapter.insertText(await navigator.clipboard.readText());
   } catch {
     document.execCommand('paste');
   }
@@ -66,6 +70,7 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
   const [isMaximized, setIsMaximized] = useState(false);
 
   const setViewMode = useEditorStore((s) => s.setViewMode);
+  const toggleViewMode = useEditorStore((s) => s.toggleViewMode);
   const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
   const cycleTheme = useEditorStore((s) => s.cycleTheme);
   const isElectron = !!window.electronAPI;
@@ -116,7 +121,27 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
     };
   }, [openMenu, selectMenu]);
 
-  const openFind = () => withFocusedEditor((v) => openSearchPanel(v));
+  const openFind = (replace = false) => {
+    const v = getActiveEditorView();
+    if (v) {
+      v.focus();
+      openSearchPanel(v);
+      return;
+    }
+    const adapter = getActiveEditorAdapter();
+    if (adapter?.kind === 'wysiwyg') {
+      window.dispatchEvent(new CustomEvent('wysiwyg:open-find', { detail: { replace } }));
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('toggle-search-panel'));
+  };
+
+  const withAdapter = (fn: (adapter: NonNullable<ReturnType<typeof getActiveEditorAdapter>>) => void) => {
+    const adapter = getActiveEditorAdapter();
+    if (!adapter) return;
+    adapter.focus();
+    fn(adapter);
+  };
 
   const menuGroups: MenuGroup[] = [
     {
@@ -138,15 +163,16 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       id: 'edit',
       label: t('menu.edit'),
       items: [
-        { id: 'undo', label: t('menu.undo'), shortcut: 'Ctrl+Z', action: () => withFocusedEditor((v) => undo(v)) },
-        { id: 'redo', label: t('menu.redo'), shortcut: 'Ctrl+Shift+Z', action: () => withFocusedEditor((v) => redo(v)) },
+        { id: 'undo', label: t('menu.undo'), shortcut: 'Ctrl+Z', action: () => withAdapter((a) => a.undo()) },
+        { id: 'redo', label: t('menu.redo'), shortcut: 'Ctrl+Shift+Z', action: () => withAdapter((a) => a.redo()) },
         { id: 'sep3', divider: true },
         { id: 'cut', label: t('menu.cut'), shortcut: 'Ctrl+X', action: () => copySelection(true) },
         { id: 'copy', label: t('menu.copy'), shortcut: 'Ctrl+C', action: () => copySelection(false) },
         { id: 'paste', label: t('menu.paste'), shortcut: 'Ctrl+V', action: () => void pasteClipboard() },
+        { id: 'select-all', label: t('menu.selectAll'), shortcut: 'Ctrl+A', action: () => withAdapter((a) => a.selectAll()) },
         { id: 'sep4', divider: true },
-        { id: 'find', label: t('menu.find'), shortcut: 'Ctrl+F', action: openFind },
-        { id: 'replace', label: t('menu.replace'), shortcut: 'Ctrl+H', action: openFind },
+        { id: 'find', label: t('menu.find'), shortcut: 'Ctrl+F', action: () => openFind(false) },
+        { id: 'replace', label: t('menu.replace'), shortcut: 'Ctrl+H', action: () => openFind(true) },
       ],
     },
     {
@@ -155,9 +181,31 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       items: [
         { id: 'toggle-file-tree', label: t('menu.toggleFileTree'), action: toggleFileTree },
         { id: 'sep5', divider: true },
-        { id: 'source-mode', label: t('menu.sourceMode'), action: () => setViewMode('source') },
-        { id: 'preview-mode', label: t('menu.previewMode'), action: () => setViewMode('preview') },
-        { id: 'split-mode', label: t('menu.splitMode'), action: () => setViewMode('split') },
+        {
+          id: 'wysiwyg-mode',
+          label: t('menu.wysiwygMode'),
+          action: () => {
+            flushActiveAdapter();
+            setViewMode('wysiwyg');
+          },
+        },
+        {
+          id: 'source-mode',
+          label: t('menu.sourceMode'),
+          action: () => {
+            flushActiveAdapter();
+            setViewMode('source');
+          },
+        },
+        {
+          id: 'toggle-view-mode',
+          label: t('menu.toggleViewMode'),
+          shortcut: 'Ctrl+/',
+          action: () => {
+            flushActiveAdapter();
+            toggleViewMode();
+          },
+        },
         { id: 'sep6', divider: true },
         { id: 'toggle-theme', label: t('menu.toggleTheme'), action: cycleTheme },
         { id: 'sep7', divider: true },

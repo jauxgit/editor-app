@@ -56,7 +56,26 @@ export default defineConfig({
               priority: 20,
               // 首屏与懒加载预览共享的轻量模块：显式归入 app-shared，避免被 markdown-engine
               // 依赖递归吸收后反过来把引擎 chunk 变成入口的静态依赖
-              test: /src[\\/](lib[\\/](commands|editorFonts|editorThemes|i18n|pathUtils|pluginRegistry|highlightThemes|rehype-code-labels|rehype-toc)|stores[\\/]editorStore)\.ts$|node_modules[\\/](zustand|rehype-slug|github-slugger|hast-util-heading-rank|hast-util-to-string|unist-util-[^\\/]+)[\\/]/,
+              test: /src[\\/](lib[\\/](commands|editorAdapter|editorFonts|editorThemes|i18n|pathUtils|pluginRegistry|highlightThemes|rehype-code-labels|rehype-toc)|stores[\\/]editorStore)\.ts$|node_modules[\\/](zustand|rehype-slug|github-slugger|hast-util-heading-rank|hast-util-to-string|unist-util-[^\\/]+)[\\/]/,
+            },
+            {
+              name: 'highlight-core',
+              priority: 16,
+              test: /node_modules[\\/]highlight\.js[\\/](lib|es)[\\/]core\.js$/,
+            },
+            {
+              name: 'tiptap-wysiwyg',
+              priority: 15,
+              // TipTap/ProseMirror 富文本内核仅由懒加载的所见即所得编辑器引用；
+              // 与 mdast 序列化拆开，避免单个按需块超过 500 kB
+              test: /node_modules[\\/](@tiptap[\\/]|prosemirror-|orderedmap[\\/]|rope-sequence[\\/]|linkifyjs[\\/]|fast-equals[\\/])/,
+            },
+            {
+              name: 'markdown-mdast',
+              priority: 14,
+              // mdast 序列化及其轻量工具仅由所见即所得编辑器按需加载，
+              // 与 TipTap 内核拆分后仍保持首屏与源码模式零负担
+              test: /node_modules[\\/](remark-stringify[\\/]|mdast-util-to-markdown[\\/]|mdast-util-to-string[\\/]|mdast-util-phrasing[\\/]|longest-streak[\\/]|zwitch[\\/]|decode-named-character-reference[\\/]|micromark-util-(?:character|classify-character|decode-string|decode-numeric-character-reference)[\\/]|character-entities[^\\/]*[\\/])/,
             },
             {
               name: 'markdown-engine',

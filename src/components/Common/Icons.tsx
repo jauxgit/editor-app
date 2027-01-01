@@ -85,18 +85,30 @@ export const SidebarToggleIcon = ({ open }: { open: boolean }) => (
   </Svg>
 );
 
-export function ViewModeIcon({ mode }: { mode: 'source' | 'preview' | 'split' }) {
+export function ViewModeIcon({ mode }: { mode: 'wysiwyg' | 'source' }) {
   if (mode === 'source') return <CodeIcon size={12} strokeWidth={1.5} />;
   return (
     <Svg size={12} strokeWidth={1.5}>
-      {mode === 'preview' ? (
-        <><rect x="2" y="3" width="12" height="10" rx="1.5" /><circle cx="8" cy="8" r="2" /></>
-      ) : (
-        <><rect x="2" y="3" width="5.5" height="10" rx="1" /><rect x="8.5" y="3" width="5.5" height="10" rx="1" /></>
-      )}
+      <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+      <line x1="5" y1="6" x2="11" y2="6" />
+      <line x1="5" y1="8.5" x2="11" y2="8.5" />
+      <line x1="5" y1="11" x2="8.5" y2="11" />
     </Svg>
   );
 }
+
+export const CopyIcon = ({ size = 12 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="5" y="5" width="8.5" height="8.5" rx="1.5" />
+    <path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" />
+  </Svg>
+);
+
+export const CheckIcon = ({ size = 12 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.8}>
+    <polyline points="3,8.5 6.5,12 13,4.5" />
+  </Svg>
+);
 
 export const SearchIcon = ({ size = 14 }: { size?: number }) => (
   <Svg size={size}><circle cx="7" cy="7" r="4" /><line x1="10" y1="10" x2="14" y2="14" /></Svg>

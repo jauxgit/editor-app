@@ -5,7 +5,7 @@ import type { Lang } from '../lib/i18n'
 import { editorThemes, getTheme, DEFAULT_THEME_ID } from '../lib/editorThemes'
 import { DEFAULT_FONT_ID } from '../lib/editorFonts'
 
-export type ViewMode = 'source' | 'preview' | 'split'
+export type ViewMode = 'wysiwyg' | 'source'
 export type SaveStatus = 'saved' | 'saving' | 'unsaved' | 'error'
 
 interface EditorState {
@@ -28,6 +28,7 @@ interface EditorState {
   autoSaveDelay: number
 
   setViewMode: (mode: ViewMode) => void
+  toggleViewMode: () => void
   toggleFileTree: () => void
   toggleChangesPanel: () => void
   cycleTheme: () => void
@@ -52,7 +53,7 @@ interface EditorState {
 export const useEditorStore = create<EditorState>()(
   persist(
     (set) => ({
-      viewMode: 'source',
+      viewMode: 'wysiwyg',
       theme: DEFAULT_THEME_ID,
       showFileTree: true,
       sidebarWidth: 260,
@@ -70,7 +71,8 @@ export const useEditorStore = create<EditorState>()(
       autoSave: true,
       autoSaveDelay: 2000,
 
-      setViewMode: (mode) => set({ viewMode: mode }),
+      setViewMode: (mode) => set({ viewMode: (mode as string) === 'source' ? 'source' : 'wysiwyg' }),
+      toggleViewMode: () => set((s) => ({ viewMode: s.viewMode === 'wysiwyg' ? 'source' : 'wysiwyg' })),
       toggleFileTree: () => set(s => ({ showFileTree: !s.showFileTree })),
       toggleChangesPanel: () => undefined,
       cycleTheme: () => set(s => {
