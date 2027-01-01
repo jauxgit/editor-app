@@ -707,6 +707,7 @@ ipcMain.handle('file:write', async (event, filePath, content) => {
     throw new Error('Write target is not trusted');
   }
   await writeFile(realPath, content, 'utf-8');
+  updateSearchIndexForFile(realPath, content);
   return true;
 });
 
@@ -719,10 +720,12 @@ ipcMain.handle('file:create', async (event, filePath, content = '') => {
     return { ok: false, reason: 'forbidden' };
   }
   try {
-    await writeFile(realPath, typeof content === 'string' ? content : '', {
+    const text = typeof content === 'string' ? content : '';
+    await writeFile(realPath, text, {
       encoding: 'utf-8',
       flag: 'wx',
     });
+    updateSearchIndexForFile(realPath, text);
     return { ok: true };
   } catch (err) {
     if (err && err.code === 'EEXIST') return { ok: false, reason: 'exists' };
@@ -758,6 +761,20 @@ ipcMain.handle('file:rename', async (event, oldPath, newPath) => {
   if (!realNew) return false;
   try {
     await rename(realOld, realNew);
+    if (!renameSearchIndexPath(realOld, realNew)) {
+      // 旧条目未命中（如原扩展名不可搜索）：若新路径可搜索且已有根索引则补建条目
+      if (
+        findSearchIndexesForPath(realNew).length > 0 &&
+        isSearchableFile(basename(realNew))
+      ) {
+        try {
+          const content = await readFile(realNew, 'utf-8');
+          updateSearchIndexForFile(realNew, content);
+        } catch {
+          /* 忽略不可读文件 */
+        }
+      }
+    }
     return true;
   } catch {
     return false;
@@ -772,6 +789,7 @@ ipcMain.handle('file:delete', async (event, filePath) => {
   if (!realPath) return false;
   try {
     await shell.trashItem(realPath);
+    removeSearchIndexFile(realPath);
     return true;
   } catch {
     return false;
@@ -786,6 +804,7 @@ ipcMain.handle('dir:delete', async (event, dirPath) => {
   if (!realPath) return false;
   try {
     await shell.trashItem(realPath);
+    removeSearchIndexTree(realPath);
     return true;
   } catch {
     return false;
@@ -1132,130 +1151,504 @@ ipcMain.handle('app:getPath', (event) => {
   return app.getPath('documents');
 });
 
-// ===== 全局搜索 =====
+// ===== 全局搜索（有界内存索引 + 短窗缓存 + mtime 增量校验） =====
 const SEARCH_MAX_RESULTS = 200;
 const SEARCH_CONCURRENCY = 8;
 const SEARCH_MAX_FILE_BYTES = 1048576;
+const SEARCH_INDEX_TTL_MS = 2000;
+const SEARCH_INDEX_MAX_BYTES = 64 * 1024 * 1024;
+const SEARCH_INDEX_MAX_ROOTS = 8;
+const SEARCH_INDEX_MAX_ENTRIES = 20000;
+const SEARCH_META_ENTRY_BYTES = 128;
+const SEARCH_BLOOM_WORDS = 128;
+const SEARCH_BLOOM_MASK = SEARCH_BLOOM_WORDS * 32 - 1;
+const SEARCH_CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
 
-/** 并发读取并搜索单个目录下的文件（每批最多 SEARCH_CONCURRENCY 个） */
-async function searchFilesInDir(dirPath, files, lowerQuery, max) {
-  const results = [];
-  for (let i = 0; i < files.length && results.length < max; i += SEARCH_CONCURRENCY) {
-    const batch = files.slice(i, i + SEARCH_CONCURRENCY);
-    const batchResults = await Promise.all(
-      batch.map(async (file) => {
-        const filePath = join(dirPath, file.name);
-        try {
-          if (!isTextExtension(file.name)) return [];
-          const info = await stat(filePath);
-          if (!info.isFile() || info.size > SEARCH_MAX_FILE_BYTES) return [];
-          const content = await readFile(filePath, 'utf-8');
-          const lines = content.split('\n');
-          const found = [];
-          for (let idx = 0; idx < lines.length; idx++) {
-            if (lines[idx].toLowerCase().includes(lowerQuery)) {
-              found.push({ path: filePath, line: idx + 1, content: lines[idx].trim() });
-              if (found.length >= max) break;
-            }
+const TEXT_SEARCH_EXTS = new Set([
+  '.md', '.markdown', '.txt', '.text', '.js', '.jsx', '.ts', '.tsx', '.json', '.html', '.css',
+  '.scss', '.less', '.xml', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.sh', '.bash',
+  '.ps1', '.bat', '.cmd', '.py', '.rb', '.java', '.c', '.cpp', '.h', '.hpp', '.cs', '.go', '.rs',
+  '.vue', '.svelte', '.astro', '.php', '.sql', '.env', '.gitignore', '.editorconfig',
+]);
+
+/** 判断文件扩展名是否可文本搜索 */
+function isTextExtension(name) {
+  const ext = name.substring(name.lastIndexOf('.')).toLowerCase();
+  return TEXT_SEARCH_EXTS.has(ext);
+}
+
+function isSearchableFile(name) {
+  return !name.startsWith('.') && isTextExtension(name);
+}
+
+/** 索引键：归一化分隔符；仅在大小写不敏感文件系统上转小写 */
+function searchPathKey(filePath) {
+  const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  return SEARCH_CASE_INSENSITIVE_FS ? normalized.toLowerCase() : normalized;
+}
+
+/** rootKey -> { root, rootKey, files: Map<pathKey, entry>, lastScanAt, lastAccessAt, totalBytes } */
+const searchIndexes = new Map();
+let searchIndexTotalBytes = 0;
+
+/** 每文件 4096-bit 二元组 Bloom 预筛：查询命中的文件才进入 includes 扫描，无假阴性 */
+function buildBigramBloom(text) {
+  const bits = new Uint32Array(SEARCH_BLOOM_WORDS);
+  for (let i = 1; i < text.length; i++) {
+    const hash =
+      ((text.charCodeAt(i - 1) * 33) ^ text.charCodeAt(i)) & SEARCH_BLOOM_MASK;
+    bits[hash >>> 5] |= 1 << (hash & 31);
+  }
+  return bits;
+}
+
+function queryBloomHashes(lowerQuery) {
+  if (lowerQuery.length < 2) return null;
+  const hashes = [];
+  const seen = new Set();
+  for (let i = 1; i < lowerQuery.length; i++) {
+    const hash =
+      ((lowerQuery.charCodeAt(i - 1) * 33) ^ lowerQuery.charCodeAt(i)) & SEARCH_BLOOM_MASK;
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    hashes.push(hash);
+  }
+  return hashes;
+}
+
+/**
+ * 索引条目按 元数据 + content + lowerContent + bloom 估算内存：
+ * - 内容超出总预算时降级为仅元数据条目（元数据同样计入预算）；
+ * - 连元数据都放不下时返回 null（调用方跳过该条目并标记 truncated，走按需磁盘扫描）。
+ */
+function buildSearchCacheFields(filePath, content, existingBytes) {
+  const metaBytes = SEARCH_META_ENTRY_BYTES + filePath.length * 2;
+  const lowerContent = content.toLowerCase();
+  const bloom = buildBigramBloom(lowerContent);
+  const bytes = metaBytes + (content.length + lowerContent.length) * 2 + bloom.byteLength;
+  if (searchIndexTotalBytes - existingBytes + bytes > SEARCH_INDEX_MAX_BYTES) {
+    if (searchIndexTotalBytes - existingBytes + metaBytes <= SEARCH_INDEX_MAX_BYTES) {
+      return { content: null, lowerContent: null, bloom: null, bytes: metaBytes };
+    }
+    return null;
+  }
+  return { content, lowerContent, bloom, bytes };
+}
+
+function removeSearchIndexEntry(index, key) {
+  const existing = index.files.get(key);
+  if (!existing) return;
+  index.totalBytes -= existing.bytes;
+  searchIndexTotalBytes -= existing.bytes;
+  index.files.delete(key);
+}
+
+function setSearchIndexEntry(index, key, entry) {
+  removeSearchIndexEntry(index, key);
+  index.files.set(key, entry);
+  index.totalBytes += entry.bytes;
+  searchIndexTotalBytes += entry.bytes;
+}
+
+function canonicalSearchRoot(root) {
+  try {
+    return realpathSync(root);
+  } catch {
+    return root;
+  }
+}
+
+function getSearchIndex(root, create = false, maxEntries = SEARCH_INDEX_MAX_ENTRIES) {
+  const canonical = canonicalSearchRoot(root);
+  const key = searchPathKey(canonical);
+  let index = searchIndexes.get(key);
+  if (index) {
+    index.lastAccessAt = Date.now();
+    searchIndexes.delete(key);
+    searchIndexes.set(key, index);
+    return index;
+  }
+  if (!create) return null;
+  index = {
+    root: canonical,
+    rootKey: key,
+    files: new Map(),
+    lastScanAt: 0,
+    lastAccessAt: Date.now(),
+    totalBytes: 0,
+    maxEntries: Math.max(1, maxEntries),
+    truncated: false,
+  };
+  searchIndexes.set(key, index);
+  // 根目录索引数量也有界，按最近访问淘汰最旧索引
+  while (searchIndexes.size > SEARCH_INDEX_MAX_ROOTS) {
+    const oldestKey = searchIndexes.keys().next().value;
+    if (oldestKey === undefined || oldestKey === key) break;
+    const oldest = searchIndexes.get(oldestKey);
+    if (oldest) searchIndexTotalBytes -= oldest.totalBytes;
+    searchIndexes.delete(oldestKey);
+  }
+  return index;
+}
+
+function findSearchIndexesForPath(filePath) {
+  const key = searchPathKey(filePath);
+  const matched = [];
+  for (const index of searchIndexes.values()) {
+    if (key === index.rootKey || key.startsWith(`${index.rootKey}/`)) matched.push(index);
+  }
+  return matched;
+}
+
+/** 递归收集目录树内所有可搜索的文本文件路径（同一遍历同时服务首扫与增量校验） */
+async function collectSearchFiles(dirPath, out, isCancelled) {
+  if (isCancelled()) return false;
+  let entries;
+  try {
+    entries = await readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return true; // 权限错误等静默跳过
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    const fullPath = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (!(await collectSearchFiles(fullPath, out, isCancelled))) return false;
+    } else if (entry.isFile() && isTextExtension(entry.name)) {
+      out.push(fullPath);
+    }
+  }
+  return true;
+}
+
+/**
+ * 扫描/增量校验目录树并维护索引：
+ * - 新文件或 mtime/size 变化的文件才重新读取；
+ * - 超过 64MB 总预算的文件只保留元数据，搜索时按需读取，保证结果完整；
+ * - 已删除文件从索引移除。
+ */
+async function refreshSearchIndex(index, isCancelled) {
+  const filePaths = [];
+  if (!(await collectSearchFiles(index.root, filePaths, isCancelled))) return false;
+  const seen = new Set(filePaths.map((filePath) => searchPathKey(filePath)));
+  for (const key of [...index.files.keys()]) {
+    if (!seen.has(key)) removeSearchIndexEntry(index, key);
+  }
+  let truncated = false;
+  let pendingNew = 0;
+  for (let i = 0; i < filePaths.length; i += SEARCH_CONCURRENCY) {
+    if (isCancelled()) return false;
+    const batch = filePaths.slice(i, i + SEARCH_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (filePath) => {
+        const key = searchPathKey(filePath);
+        const existing = index.files.get(key);
+        if (!existing) {
+          // 同步预占新条目名额，避免同批并发 stat/readFile 期间突破条目上限
+          if (index.files.size + pendingNew >= index.maxEntries) {
+            truncated = true;
+            return;
           }
-          return found;
+          pendingNew++;
+        }
+        try {
+          const info = await stat(filePath);
+          if (!info.isFile() || info.size > SEARCH_MAX_FILE_BYTES) {
+            removeSearchIndexEntry(index, key);
+            return;
+          }
+          if (existing && existing.mtimeMs === info.mtimeMs && existing.size === info.size) {
+            return;
+          }
+          const content = await readFile(filePath, 'utf-8');
+          const fields = buildSearchCacheFields(filePath, content, existing?.bytes ?? 0);
+          if (!fields) {
+            removeSearchIndexEntry(index, key);
+            truncated = true;
+            return;
+          }
+          setSearchIndexEntry(index, key, {
+            path: filePath,
+            mtimeMs: info.mtimeMs,
+            size: info.size,
+            ...fields,
+          });
         } catch {
-          return [];
+          removeSearchIndexEntry(index, key);
+        } finally {
+          if (!existing) pendingNew--;
         }
       }),
     );
-    for (const found of batchResults) {
-      for (const item of found) {
-        if (results.length >= max) return results;
-        results.push(item);
+  }
+  if (isCancelled()) return false;
+  index.truncated = truncated;
+  index.lastScanAt = Date.now();
+  return true;
+}
+
+/** 在单个文件的 lowercase 内容中定位查询命中的行（1-based 行号 + trim 后内容） */
+function collectMatches(filePath, content, lowerContent, lowerQuery, max, isCancelled) {
+  const results = [];
+  if (max <= 0 || !lowerContent.includes(lowerQuery)) return results;
+  if (lowerContent.length !== content.length) {
+    // 极少数 Unicode 字符小写后长度变化（如 İ），退化为逐行匹配保证行号与行内容准确
+    const lines = content.split('\n');
+    const lowerLines = lines.map((line) => line.toLowerCase());
+    for (let idx = 0; idx < lowerLines.length; idx++) {
+      if (!lowerLines[idx].includes(lowerQuery)) continue;
+      results.push({ path: filePath, line: idx + 1, content: lines[idx].trim() });
+      if (results.length >= max || isCancelled()) break;
+    }
+    return results;
+  }
+  let line = 1;
+  let scanned = 0;
+  let searchFrom = 0;
+  while (results.length < max && !isCancelled()) {
+    const hit = lowerContent.indexOf(lowerQuery, searchFrom);
+    if (hit === -1) break;
+    const lineStart = lowerContent.lastIndexOf('\n', hit - 1) + 1;
+    for (let idx = scanned; idx < lineStart; idx++) {
+      if (lowerContent.charCodeAt(idx) === 10) line++;
+    }
+    scanned = lineStart;
+    let lineEnd = lowerContent.indexOf('\n', hit);
+    if (lineEnd === -1) lineEnd = content.length;
+    results.push({
+      path: filePath,
+      line,
+      content: content.slice(lineStart, lineEnd).trim(),
+    });
+    // 同一行只保留一条结果，跳到下一行继续
+    searchFrom = lineEnd + 1;
+  }
+  return results;
+}
+
+async function searchIndexEntries(index, lowerQuery, max, isCancelled) {
+  const results = [];
+  const bloomHashes = queryBloomHashes(lowerQuery);
+  for (const entry of index.files.values()) {
+    if (results.length >= max || isCancelled()) break;
+    let content = entry.content;
+    let lowerContent = entry.lowerContent;
+    if (content === null || lowerContent === null) {
+      try {
+        const info = await stat(entry.path);
+        if (!info.isFile() || info.size > SEARCH_MAX_FILE_BYTES) continue;
+        content = await readFile(entry.path, 'utf-8');
+        lowerContent = content.toLowerCase();
+      } catch {
+        continue;
       }
+    }
+    if (bloomHashes && entry.bloom) {
+      const bits = entry.bloom;
+      let possible = true;
+      for (let idx = 0; idx < bloomHashes.length; idx++) {
+        const hash = bloomHashes[idx];
+        if ((bits[hash >>> 5] & (1 << (hash & 31))) === 0) {
+          possible = false;
+          break;
+        }
+      }
+      if (!possible) continue;
+    }
+    // 整文件 SIMD 预筛：未命中文件零行遍历
+    if (!lowerContent.includes(lowerQuery)) continue;
+    const matches = collectMatches(
+      entry.path,
+      content,
+      lowerContent,
+      lowerQuery,
+      max - results.length,
+      isCancelled,
+    );
+    for (const hit of matches) {
+      results.push(hit);
+      if (results.length >= max) break;
     }
   }
   return results;
 }
 
+/** 索引因条数/内存上限截断时，对未入索引文件按需磁盘扫描补齐结果 */
+async function searchOverflowOnDisk(index, lowerQuery, results, max, isCancelled) {
+  const filePaths = [];
+  if (!(await collectSearchFiles(index.root, filePaths, isCancelled))) return results;
+  const overflow = filePaths.filter((filePath) => !index.files.has(searchPathKey(filePath)));
+  for (let i = 0; i < overflow.length; i += SEARCH_CONCURRENCY) {
+    if (results.length >= max || isCancelled()) break;
+    const batch = overflow.slice(i, i + SEARCH_CONCURRENCY);
+    const perFile = await Promise.all(
+      batch.map(async (filePath) => {
+        try {
+          const info = await stat(filePath);
+          if (!info.isFile() || info.size > SEARCH_MAX_FILE_BYTES) return [];
+          const content = await readFile(filePath, 'utf-8');
+          return collectMatches(
+            filePath,
+            content,
+            content.toLowerCase(),
+            lowerQuery,
+            max - results.length,
+            isCancelled,
+          );
+        } catch {
+          return [];
+        }
+      }),
+    );
+    for (const hits of perFile) {
+      for (const hit of hits) {
+        results.push(hit);
+        if (results.length >= max || isCancelled()) break;
+      }
+      if (results.length >= max || isCancelled()) break;
+    }
+  }
+  return results;
+}
+
+async function searchWorkspaceFiles(root, query, options = {}) {
+  if (!root || !query || query.trim().length === 0) return [];
+  const max = options.max ?? SEARCH_MAX_RESULTS;
+  const ttlMs = options.ttlMs ?? SEARCH_INDEX_TTL_MS;
+  const isCancelled = options.isCancelled ?? (() => false);
+  const index = getSearchIndex(root, true, options.maxIndexEntries ?? SEARCH_INDEX_MAX_ENTRIES);
+  if (!index.lastScanAt || ttlMs <= 0 || Date.now() - index.lastScanAt > ttlMs) {
+    const ok = await refreshSearchIndex(index, isCancelled);
+    if (!ok) return [];
+  }
+  const lowerQuery = query.toLowerCase();
+  const results = await searchIndexEntries(index, lowerQuery, max, isCancelled);
+  if (!index.truncated || results.length >= max || isCancelled()) return results;
+  return searchOverflowOnDisk(index, lowerQuery, results, max, isCancelled);
+}
+
+/** 仅用于诊断与测试：查看某工作区搜索索引的条目数/内存/截断状态 */
+function getSearchIndexStats(root) {
+  const index = getSearchIndex(root, false);
+  if (!index) return null;
+  return { entries: index.files.size, totalBytes: index.totalBytes, truncated: index.truncated };
+}
+
+// 同一窗口发起新搜索时取消旧遍历
+const searchSeqBySender = new Map();
+
 ipcMain.handle('search:files', async (event, root, query) => {
   assertTrustedSender(event);
   if (!root || !query || query.trim().length === 0) return [];
-  return searchDir(root, query, SEARCH_MAX_RESULTS);
+  const senderId = event.sender?.id ?? 0;
+  const seq = (searchSeqBySender.get(senderId) ?? 0) + 1;
+  searchSeqBySender.set(senderId, seq);
+  const isCancelled = () => searchSeqBySender.get(senderId) !== seq;
+  try {
+    return await searchWorkspaceFiles(root, query, {
+      max: SEARCH_MAX_RESULTS,
+      isCancelled,
+    });
+  } finally {
+    if (searchSeqBySender.get(senderId) === seq) searchSeqBySender.delete(senderId);
+  }
 });
 
-/** 判断文件扩展名是否可文本搜索 */
-function isTextExtension(name) {
-  const textExts = new Set([
-    '.md',
-    '.markdown',
-    '.txt',
-    '.text',
-    '.js',
-    '.jsx',
-    '.ts',
-    '.tsx',
-    '.json',
-    '.html',
-    '.css',
-    '.scss',
-    '.less',
-    '.xml',
-    '.yaml',
-    '.yml',
-    '.toml',
-    '.ini',
-    '.cfg',
-    '.conf',
-    '.sh',
-    '.bash',
-    '.ps1',
-    '.bat',
-    '.cmd',
-    '.py',
-    '.rb',
-    '.java',
-    '.c',
-    '.cpp',
-    '.h',
-    '.hpp',
-    '.cs',
-    '.go',
-    '.rs',
-    '.vue',
-    '.svelte',
-    '.astro',
-    '.php',
-    '.sql',
-    '.env',
-    '.gitignore',
-    '.editorconfig',
-  ]);
-  const ext = name.substring(name.lastIndexOf('.')).toLowerCase();
-  return textExts.has(ext);
+/** 写盘/创建后精确更新索引条目（已知内容，无需重新读盘） */
+function updateSearchIndexForFile(filePath, content) {
+  if (typeof content !== 'string') return;
+  const indexes = findSearchIndexesForPath(filePath);
+  if (indexes.length === 0) return;
+  const key = searchPathKey(filePath);
+  const searchable = isSearchableFile(basename(filePath));
+  let info = null;
+  try {
+    info = statSync(filePath);
+  } catch {
+    /* 文件可能不可读 */
+  }
+  for (const index of indexes) {
+    if (!searchable) {
+      removeSearchIndexEntry(index, key);
+      continue;
+    }
+    const size = info && info.isFile() ? info.size : Buffer.byteLength(content, 'utf-8');
+    if (size > SEARCH_MAX_FILE_BYTES) {
+      removeSearchIndexEntry(index, key);
+      continue;
+    }
+    const existing = index.files.get(key);
+    if (!existing && index.files.size >= index.maxEntries) {
+      index.truncated = true;
+      continue;
+    }
+    const fields = buildSearchCacheFields(filePath, content, existing?.bytes ?? 0);
+    if (!fields) {
+      removeSearchIndexEntry(index, key);
+      index.truncated = true;
+      continue;
+    }
+    setSearchIndexEntry(index, key, {
+      path: filePath,
+      mtimeMs: info && info.isFile() ? info.mtimeMs : -1,
+      size,
+      ...fields,
+    });
+  }
 }
 
-/** 递归搜索目录 */
-async function searchDir(dirPath, query, max) {
-  if (max <= 0) return [];
-  const results = [];
-  const lowerQuery = query.toLowerCase();
-  try {
-    const entries = await readdir(dirPath, { withFileTypes: true });
-    const files = entries.filter((e) => !e.isDirectory() && !e.name.startsWith('.'));
-    const dirs = entries.filter(
-      (e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules',
-    );
-
-    const fileResults = await searchFilesInDir(dirPath, files, lowerQuery, max);
-    results.push(...fileResults);
-    if (results.length >= max) return results.slice(0, max);
-
-    for (const dir of dirs) {
-      if (results.length >= max) break;
-      const subResults = await searchDir(join(dirPath, dir.name), query, max - results.length);
-      results.push(...subResults);
-    }
-  } catch {
-    // 权限错误等静默跳过
+/** 删除单个文件后移除其索引条目 */
+function removeSearchIndexFile(filePath) {
+  const key = searchPathKey(filePath);
+  for (const index of findSearchIndexesForPath(filePath)) {
+    removeSearchIndexEntry(index, key);
   }
-  return results.slice(0, max);
+}
+
+/** 删除目录后移除其下所有索引条目 */
+function removeSearchIndexTree(dirPath) {
+  const dirKey = searchPathKey(dirPath);
+  const prefix = `${dirKey}/`;
+  for (const index of findSearchIndexesForPath(dirPath)) {
+    for (const key of [...index.files.keys()]) {
+      if (key === dirKey || key.startsWith(prefix)) removeSearchIndexEntry(index, key);
+    }
+  }
+}
+
+/** 重命名文件/目录后迁移索引条目（保留已缓存内容） */
+function renameSearchIndexPath(oldPath, newPath) {
+  const oldKey = searchPathKey(oldPath);
+  const newKey = searchPathKey(newPath);
+  const oldPrefix = `${oldKey}/`;
+  let moved = false;
+  for (const index of findSearchIndexesForPath(oldPath)) {
+    const affected = [];
+    for (const [key, entry] of index.files) {
+      if (key === oldKey || key.startsWith(oldPrefix)) affected.push([key, entry]);
+    }
+    for (const [key, entry] of affected) {
+      const suffix = key === oldKey ? '' : key.slice(oldKey.length);
+      const entryNewPath = suffix ? join(newPath, ...suffix.split('/').filter(Boolean)) : newPath;
+      const entryNewKey = `${newKey}${suffix}`;
+      removeSearchIndexEntry(index, key);
+      moved = true;
+      if (!isSearchableFile(basename(entryNewPath))) continue;
+      let mtimeMs = entry.mtimeMs;
+      let size = entry.size;
+      try {
+        const info = statSync(entryNewPath);
+        if (info.isFile()) {
+          mtimeMs = info.mtimeMs;
+          size = info.size;
+        }
+      } catch {
+        /* 保留原有元数据 */
+      }
+      setSearchIndexEntry(index, entryNewKey, { ...entry, path: entryNewPath, mtimeMs, size });
+    }
+  }
+  return moved;
 }
 
 // 语言切换 → 重建菜单
@@ -1704,6 +2097,7 @@ export {
   detectImageExtension,
   extractExternalArgs,
   getImageExtension,
+  getSearchIndexStats,
   isAllowedDownloadUrl,
   isAllowedReleaseRedirectUrl,
   isPathInside,
@@ -1712,4 +2106,5 @@ export {
   isTrustedSenderUrl,
   registerCustomProtocol,
   resolveRealTargetPath,
+  searchWorkspaceFiles,
 };

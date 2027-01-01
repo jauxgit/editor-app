@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { warmEditorTheme, warmSyntaxHighlight } from '../../lib/cm6Theme';
 import { removeActiveEditorView, setActiveEditorView } from '../../lib/commands';
 import { getFont } from '../../lib/editorFonts';
+import { extractFenceLanguages } from '../../lib/markdown';
 import { PluginRegistry, usePlugins } from '../../lib/pluginRegistry';
 import { saveActiveTab } from '../../lib/workspaceActions';
 import { imageInlinePlugin } from '../../plugins/builtin/imagePlugin';
@@ -33,6 +34,10 @@ function buildEditorContextMenu(registry: PluginRegistry): ContextMenuItem[] {
 
 const themeCompartment = new Compartment();
 const pluginExtensionsCompartment = new Compartment();
+/** docChanged 后合并高频按键再写入 store 的防抖窗口 */
+const EDIT_DEBOUNCE_MS = 120;
+/** 已注册的图片内联插件根目录（避免每次挂载重复 unregister/register 触发 version 跳变） */
+let lastImagePluginRoot: string | null | undefined = undefined;
 
 /** 语言支持 + 插件扩展（装入 Compartment，可原地热更新） */
 function buildPluginExtensions(docPath: string, registry: PluginRegistry): Extension[] {
@@ -59,6 +64,7 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
   const isSyncingFromExternalRef = useRef(false);
   const syncReleaseRafRef = useRef<number | null>(null);
   const updateContent = useWorkspaceStore((s) => s.updateContent);
+  const markDirty = useWorkspaceStore((s) => s.markDirty);
   const root = useWorkspaceStore((s) => s.root);
   const tab = useWorkspaceStore((s) => s.openTabs.find((t) => t.path === docPath));
   const theme = useEditorStore((s) => s.theme);
@@ -68,6 +74,22 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
   const registry = usePlugins();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; view: EditorView } | null>(null);
   const [formatBar, setFormatBar] = useState<{ top: number; bottom: number; left: number; view: EditorView } | null>(null);
+  const pendingEditRef = useRef<{ path: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const isApplyingExternalRef = useRef(false);
+
+  // 将尚未落入 store 的防抖编辑立即同步（切换文档 / 失焦 / 卸载 / 保存前）
+  const flushPendingEdit = useCallback(
+    (view?: EditorView | null) => {
+      const pending = pendingEditRef.current;
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      pendingEditRef.current = null;
+      const target = view ?? viewRef.current;
+      if (!target) return;
+      updateContent(pending.path, target.state.doc.toString());
+    },
+    [updateContent],
+  );
 
   // 在光标位置插入文本
   const onInsertAtCursor = useCallback((text: string) => {
@@ -83,11 +105,24 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
   // 动态注册/更新图片内联渲染插件（依赖 workspace root）
   useEffect(() => {
     const id = 'core.image-render';
-    if (registry.has(id)) {
-      registry.unregister(id);
-    }
+    if (registry.has(id) && lastImagePluginRoot === root) return;
+    if (registry.has(id)) registry.unregister(id);
     registry.register(imageInlinePlugin(root));
-  }, [root]);
+    lastImagePluginRoot = root;
+  }, [root, registry]);
+
+  // 按需加载代码语言：打开代码文件或 Markdown 围栏语言时再动态 import 语言包
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (registry.hasFileLanguageLoader(docPath)) {
+        void registry.ensureFileLanguage(docPath);
+        return;
+      }
+      const langs = extractFenceLanguages(tab?.content ?? '');
+      if (langs.length > 0) void registry.ensureCodeLanguages(langs);
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [docPath, tab?.content, registry, registry.version]);
 
   // 初始化 CodeMirror
   useEffect(() => {
@@ -149,9 +184,17 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
       pluginExtensionsCompartment.of(buildPluginExtensions(docPath, registry)),
       themeCompartment.of(warmEditorTheme),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
-          const content = update.state.doc.toString();
-          updateContent(docPath, content);
+        if (update.docChanged && !isApplyingExternalRef.current) {
+          markDirty(docPath);
+          if (pendingEditRef.current) clearTimeout(pendingEditRef.current.timer);
+          const view = update.view;
+          pendingEditRef.current = {
+            path: docPath,
+            timer: setTimeout(() => {
+              pendingEditRef.current = null;
+              updateContent(docPath, view.state.doc.toString());
+            }, EDIT_DEBOUNCE_MS),
+          };
         }
         // 检测选区变化 → 显示/隐藏格式化工具栏
         if (update.selectionSet) {
@@ -178,6 +221,12 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
           }
         }
       }),
+      EditorView.domEventHandlers({
+        blur: (_event, view) => {
+          flushPendingEdit(view);
+          return false;
+        },
+      }),
     ];
 
     const state = EditorState.create({
@@ -194,9 +243,10 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
     setActiveEditorView(view);
 
     return () => {
+      flushPendingEdit(view);
       removeActiveEditorView(view);
       view.destroy();
-      viewRef.current = null;
+      if (viewRef.current === view) viewRef.current = null;
     };
   }, [docPath]);
 
@@ -218,12 +268,19 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
 
   // 同步外部内容变更到编辑器
   useEffect(() => {
-    if (!viewRef.current || !tab) return;
-    const current = viewRef.current.state.doc.toString();
+    const view = viewRef.current;
+    if (!view || !tab) return;
+    const current = view.state.doc.toString();
     if (tab.content !== current && tab.content !== undefined) {
-      viewRef.current.dispatch({
-        changes: { from: 0, to: current.length, insert: tab.content },
-      });
+      // 外部同步不视为用户编辑，避免误标脏
+      isApplyingExternalRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: current.length, insert: tab.content },
+        });
+      } finally {
+        isApplyingExternalRef.current = false;
+      }
     }
   }, [tab?.content]);
 
@@ -231,24 +288,26 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
   useEffect(() => {
     if (!window.electronAPI) return;
     const unsubscribe = window.electronAPI.onMenuSave(() => {
+      flushPendingEdit();
       void saveActiveTab();
     });
     return () => {
       unsubscribe?.();
     };
-  }, []);
+  }, [flushPendingEdit]);
 
   // Ctrl+S 保存
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
         e.preventDefault();
+        flushPendingEdit();
         void saveActiveTab();
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
+  }, [flushPendingEdit]);
 
   // 滚动位置同步：scroll 事件上报（不再每帧 rAF 轮询）
   useEffect(() => {

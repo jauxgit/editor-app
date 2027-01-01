@@ -1,5 +1,8 @@
 import { create } from 'zustand'
 import { useEditorStore } from './editorStore'
+import { isPathUnderRoot, normalizePath, parentDir } from '../lib/pathUtils'
+
+export { isPathUnderRoot, normalizePath } from '../lib/pathUtils'
 
 export interface TabInfo {
   path: string
@@ -33,6 +36,7 @@ interface WorkspaceState {
   closeTab: (path: string) => void
   setActiveTab: (path: string) => void
   updateContent: (path: string, content: string) => void
+  markDirty: (path: string) => void
   markClean: (path: string, writtenContent?: string) => void
   updateTabPath: (
     oldPath: string,
@@ -47,46 +51,6 @@ let untitledSeq = 0
 export function nextUntitledId(): string {
   untitledSeq++
   return `untitled-${untitledSeq}`
-}
-
-function parentDir(path: string): string {
-  return path.substring(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
-}
-
-/**
- * Normalize for comparison only (does not change storage form).
- * - strip Win32 long-path / device prefixes
- * - unify separators to `/`
- * - drop trailing slashes (except drive root `C:/`)
- */
-export function normalizePath(path: string): string {
-  let p = path.trim()
-  // \\?\C:\foo → C:\foo ; \\?\UNC\server\share → //server/share
-  if (p.startsWith('\\\\?\\UNC\\')) p = '\\\\' + p.slice('\\\\?\\UNC\\'.length)
-  else if (p.startsWith('\\\\?\\')) p = p.slice('\\\\?\\'.length)
-  p = p.replace(/\\/g, '/')
-  // Collapse duplicate slashes but keep leading // for UNC
-  if (p.startsWith('//')) {
-    p = '//' + p.slice(2).replace(/\/+/g, '/')
-  } else {
-    p = p.replace(/\/+/g, '/')
-  }
-  // Strip trailing slash except "C:/" style roots
-  if (p.length > 3) p = p.replace(/\/+$/, '')
-  return p
-}
-
-/**
- * True if `filePath` is inside `root` (or is the root itself).
- * Must tolerate Windows `\` vs `/`, drive-letter case, and long-path prefixes —
- * otherwise openFile wrongly setRoot(parentDir) and the file tree "jumps" to
- * the file's parent as the new workspace root (search-result click repro).
- */
-export function isPathUnderRoot(filePath: string, root: string): boolean {
-  const a = normalizePath(filePath).toLowerCase()
-  const b = normalizePath(root).toLowerCase()
-  if (!b || !a) return false
-  return a === b || a.startsWith(b + '/')
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -190,6 +154,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (changedTab?.isDirty) {
       useEditorStore.getState().setSaveStatus('unsaved')
     }
+  },
+
+  /** 首次编辑时仅轻量置脏，不做全文状态拷贝（防抖 flush 由编辑器负责） */
+  markDirty: (path) => {
+    const tabs = get().openTabs
+    const tab = tabs.find(t => t.path === path)
+    if (!tab || tab.isDirty) return
+    set({
+      openTabs: tabs.map(t => (t.path === path ? { ...t, isDirty: true } : t)),
+    })
+    useEditorStore.getState().setSaveStatus('unsaved')
   },
 
   markClean: (path, writtenContent) => {
