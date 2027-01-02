@@ -41,25 +41,32 @@ export function Svg({
   );
 }
 
-export const BrandMarkIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 46 46" fill="none">
-    <path d="M7 11a6 6 0 0 1 6-6h14L39 17v18a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V11z" fill="var(--bg-elevated)" stroke="var(--border)" strokeWidth="2" />
-    <path d="M27 5l12 12h-9a3 3 0 0 1-3-3V5z" fill="var(--accent)" />
-    <line x1="14" y1="24" x2="32" y2="24" stroke="var(--text-dim)" strokeWidth="2.5" strokeLinecap="round" />
-    <line x1="14" y1="30" x2="27" y2="30" stroke="var(--text-dim)" strokeWidth="2.5" strokeLinecap="round" opacity="0.6" />
+/** 极简品牌标：圆角素页 + 强调色折角书签 */
+export const BrandMarkIcon = ({ size = 18 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <path
+      d="M5.5 4.5A2.5 2.5 0 0 1 8 2h6.5L19.5 7v12.5A2.5 2.5 0 0 1 17 22H8a2.5 2.5 0 0 1-2.5-2.5v-15Z"
+      fill="var(--bg-elevated)"
+      stroke="var(--border-strong)"
+      strokeWidth="1.4"
+    />
+    <path d="M14.5 2 19.5 7h-3.5a1.5 1.5 0 0 1-1.5-1.5V2Z" fill="var(--accent)" />
+    <line x1="9" y1="12" x2="15.5" y2="12" stroke="var(--text-secondary)" strokeWidth="1.4" strokeLinecap="round" />
+    <line x1="9" y1="15.5" x2="13.5" y2="15.5" stroke="var(--text-dim)" strokeWidth="1.4" strokeLinecap="round" />
   </svg>
 );
 
-export const CloseIcon = ({ size = 10, strokeWidth = 1.5 }: { size?: number; strokeWidth?: number }) => (
+export const CloseIcon = ({ size = 10, strokeWidth = 1.4 }: { size?: number; strokeWidth?: number }) => (
   <Svg size={size} viewBox="0 0 10 10" strokeWidth={strokeWidth}>
-    <line x1="2" y1="2" x2="8" y2="8" /><line x1="8" y1="2" x2="2" y2="8" />
+    <line x1="2" y1="2" x2="8" y2="8" />
+    <line x1="8" y1="2" x2="2" y2="8" />
   </Svg>
 );
 
 export function WindowControlIcon({ kind }: { kind: 'minimize' | 'maximize' | 'restore' | 'close' }) {
-  if (kind === 'close') return <CloseIcon size={10} strokeWidth={1.2} />;
+  if (kind === 'close') return <CloseIcon size={10} strokeWidth={1.3} />;
   return (
-    <Svg size={10} viewBox="0 0 10 10" strokeWidth={1.2}>
+    <Svg size={10} viewBox="0 0 10 10" strokeWidth={1.3}>
       {kind === 'minimize' && <line x1="2" y1="5" x2="8" y2="5" />}
       {kind === 'maximize' && <rect x="2" y="2" width="6" height="6" rx="1" />}
       {kind === 'restore' && (
@@ -72,23 +79,26 @@ export function WindowControlIcon({ kind }: { kind: 'minimize' | 'maximize' | 'r
   );
 }
 
-export const CodeIcon = ({ size = 12, strokeWidth = 1.5, style }: { size?: number; strokeWidth?: number; style?: CSSProperties }) => (
+export const CodeIcon = ({ size = 12, strokeWidth = 1.4, style }: { size?: number; strokeWidth?: number; style?: CSSProperties }) => (
   <Svg size={size} strokeWidth={strokeWidth} style={style}>
-    <polyline points="4,5 1,8 4,11" /><polyline points="12,5 15,8 12,11" /><line x1="9" y1="4" x2="7" y2="12" />
+    <polyline points="4.5,5 1.5,8 4.5,11" />
+    <polyline points="11.5,5 14.5,8 11.5,11" />
+    <line x1="9" y1="4" x2="7" y2="12" />
   </Svg>
 );
 
 export const SidebarToggleIcon = ({ open }: { open: boolean }) => (
-  <Svg size={14} strokeWidth={1.5}>
-    <rect x="2" y="3" width="12" height="10" rx="1.5" /><line x1="6" y1="7" x2="10" y2="7" />
-    {!open && <line x1="8" y1="5" x2="8" y2="9" />}
+  <Svg size={14} strokeWidth={1.4}>
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    <line x1="6" y1="2.5" x2="6" y2="13.5" />
+    {open && <line x1="4" y1="5.5" x2="4" y2="10.5" />}
   </Svg>
 );
 
 export function ViewModeIcon({ mode }: { mode: 'wysiwyg' | 'source' }) {
-  if (mode === 'source') return <CodeIcon size={12} strokeWidth={1.5} />;
+  if (mode === 'source') return <CodeIcon size={12} strokeWidth={1.4} />;
   return (
-    <Svg size={12} strokeWidth={1.5}>
+    <Svg size={12} strokeWidth={1.4}>
       <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
       <line x1="5" y1="6" x2="11" y2="6" />
       <line x1="5" y1="8.5" x2="11" y2="8.5" />
@@ -105,65 +115,272 @@ export const CopyIcon = ({ size = 12 }: { size?: number }) => (
 );
 
 export const CheckIcon = ({ size = 12 }: { size?: number }) => (
-  <Svg size={size} strokeWidth={1.8}>
+  <Svg size={size} strokeWidth={1.6}>
     <polyline points="3,8.5 6.5,12 13,4.5" />
   </Svg>
 );
 
 export const SearchIcon = ({ size = 14 }: { size?: number }) => (
-  <Svg size={size}><circle cx="7" cy="7" r="4" /><line x1="10" y1="10" x2="14" y2="14" /></Svg>
+  <Svg size={size} strokeWidth={1.4}>
+    <circle cx="7" cy="7" r="4.25" />
+    <line x1="10.2" y1="10.2" x2="14" y2="14" />
+  </Svg>
 );
 
-export const PlusIcon = ({ size = 12, strokeWidth = 1.5 }: { size?: number; strokeWidth?: number }) => (
+export const PlusIcon = ({ size = 12, strokeWidth = 1.4 }: { size?: number; strokeWidth?: number }) => (
   <Svg size={size} viewBox="0 0 12 12" strokeWidth={strokeWidth}>
-    <line x1="6" y1="2" x2="6" y2="10" /><line x1="2" y1="6" x2="10" y2="6" />
+    <line x1="6" y1="2" x2="6" y2="10" />
+    <line x1="2" y1="6" x2="10" y2="6" />
   </Svg>
 );
 
 export const RefreshIcon = () => (
-  <Svg size={12}><path d="M13 8a5 5 0 1 1-1.5-3.5" /><polyline points="13,2 13,6 9,6" /></Svg>
+  <Svg size={12} strokeWidth={1.4}>
+    <path d="M13 8a5 5 0 1 1-1.5-3.5" />
+    <polyline points="13,2 13,6 9,6" />
+  </Svg>
 );
 
 export const CollapseAllIcon = () => (
-  <Svg size={12}><path d="M4 6h8M4 10h8" /></Svg>
+  <Svg size={12} strokeWidth={1.4}>
+    <path d="M4 5.5h8M4 10.5h8" />
+    <polyline points="6.5,3 8,4.5 9.5,3" />
+    <polyline points="6.5,13 8,11.5 9.5,13" />
+  </Svg>
 );
 
 export const SpinnerIcon = () => (
-  <Svg size={10} strokeWidth={1.5} className="animate-spin">
-    <circle cx="8" cy="8" r="6" opacity="0.3" /><path d="M14 8a6 6 0 0 0-6-6" />
+  <Svg size={10} strokeWidth={1.4} className="animate-spin">
+    <circle cx="8" cy="8" r="6" opacity="0.25" />
+    <path d="M14 8a6 6 0 0 0-6-6" />
   </Svg>
 );
 
 export const ChevronIcon = ({ expanded }: { expanded: boolean }) => (
-  <Svg size={10} viewBox="0 0 10 10" strokeWidth={1.5} style={{ transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform 0.15s' }}>
-    <polyline points="3,2 7,5 3,8" />
+  <Svg
+    size={10}
+    viewBox="0 0 10 10"
+    strokeWidth={1.4}
+    style={{ transform: expanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform 0.15s' }}
+  >
+    <polyline points="3.5,2.2 6.8,5 3.5,7.8" />
+  </Svg>
+);
+
+export const ChevronDownIcon = ({ size = 12, rotated = false }: { size?: number; rotated?: boolean }) => (
+  <Svg
+    size={size}
+    strokeWidth={1.4}
+    style={{ transform: rotated ? 'rotate(-90deg)' : 'rotate(0deg)', transition: 'transform 0.15s' }}
+  >
+    <polyline points="4,6 8,10 12,6" />
+  </Svg>
+);
+
+export const ArrowUpIcon = ({ size = 12 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <line x1="8" y1="12.5" x2="8" y2="3.5" />
+    <polyline points="4.5,7 8,3.5 11.5,7" />
+  </Svg>
+);
+
+export const ArrowDownIcon = ({ size = 12 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <line x1="8" y1="3.5" x2="8" y2="12.5" />
+    <polyline points="4.5,9 8,12.5 11.5,9" />
+  </Svg>
+);
+
+export const LinkIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <path d="M6.8 9.2a3 3 0 0 0 4.2.2l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.5" />
+    <path d="M9.2 6.8a3 3 0 0 0-4.2-.2L3.2 8.4a3 3 0 0 0 4.2 4.2l1.1-1.1" />
+  </Svg>
+);
+
+export const BulletListIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <circle cx="3.2" cy="4.5" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="3.2" cy="8" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="3.2" cy="11.5" r="0.8" fill="currentColor" stroke="none" />
+    <line x1="6" y1="4.5" x2="13.5" y2="4.5" />
+    <line x1="6" y1="8" x2="13.5" y2="8" />
+    <line x1="6" y1="11.5" x2="13.5" y2="11.5" />
+  </Svg>
+);
+
+export const OrderedListIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <path d="M2.5 3.8h1v3M2.5 6.8h2" />
+    <path d="M2.5 9.8c0-.6.5-1 1-1s1 .4 1 1c0 .8-2 1.8-2 2.4h2" />
+    <line x1="6.5" y1="5" x2="13.5" y2="5" />
+    <line x1="6.5" y1="10.8" x2="13.5" y2="10.8" />
+  </Svg>
+);
+
+export const TaskListIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="2.2" y="3" width="3.5" height="3.5" rx="0.9" />
+    <rect x="2.2" y="9.5" width="3.5" height="3.5" rx="0.9" />
+    <line x1="7.5" y1="4.75" x2="13.8" y2="4.75" />
+    <line x1="7.5" y1="11.25" x2="13.8" y2="11.25" />
+  </Svg>
+);
+
+export const QuoteIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <path d="M3.5 9.5h2.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1V8.5c0-2.5 1.1-4 3-5" />
+    <path d="M10 9.5h2.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-1.9a1 1 0 0 1-1-1V8.5c0-2.5 1.1-4 3-5" />
+  </Svg>
+);
+
+export const TableIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+    <line x1="2" y1="6.5" x2="14" y2="6.5" />
+    <line x1="8" y1="6.5" x2="8" y2="13.5" />
+  </Svg>
+);
+
+export const HrIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <line x1="2" y1="8" x2="14" y2="8" />
+    <line x1="4.5" y1="4.5" x2="11.5" y2="4.5" opacity="0.35" />
+    <line x1="4.5" y1="11.5" x2="11.5" y2="11.5" opacity="0.35" />
+  </Svg>
+);
+
+export const FolderIcon = ({ size = 14, style }: { size?: number; style?: CSSProperties }) => (
+  <Svg size={size} strokeWidth={1.4} style={style}>
+    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.1l1.4 1.8h5.5A1.5 1.5 0 0 1 14 6.3v5.2A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z" />
+  </Svg>
+);
+
+export const FileDocIcon = ({ size = 14, isMarkdown = false, style }: { size?: number; isMarkdown?: boolean; style?: CSSProperties }) => (
+  <Svg size={size} strokeWidth={1.4} style={style}>
+    <path d="M3 2.5A1.5 1.5 0 0 1 4.5 1h5l4 4v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5A1.5 1.5 0 0 1 3 13.5z" />
+    <polyline points="9.5,1 9.5,5 13.5,5" />
+    {isMarkdown && (
+      <>
+        <line x1="5.5" y1="8.5" x2="10.5" y2="8.5" />
+        <line x1="5.5" y1="10.8" x2="9" y2="10.8" />
+      </>
+    )}
+  </Svg>
+);
+
+export const NewDocIcon = ({ size = 14, style }: { size?: number; style?: CSSProperties }) => (
+  <Svg size={size} strokeWidth={1.4} style={style}>
+    <path d="M3 2.5A1.5 1.5 0 0 1 4.5 1h7A1.5 1.5 0 0 1 13 2.5v11a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5z" />
+    <line x1="8" y1="5.2" x2="8" y2="10.8" />
+    <line x1="5.2" y1="8" x2="10.8" y2="8" />
+  </Svg>
+);
+
+export const CommandIcon = ({ size = 14, style }: { size?: number; style?: CSSProperties }) => (
+  <Svg size={size} strokeWidth={1.4} style={style}>
+    <path d="M3 4.5 6.5 8 3 11.5" />
+    <line x1="7.5" y1="11.5" x2="13" y2="11.5" />
+  </Svg>
+);
+
+export const TableAddRowBeforeIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="2.5" y="7" width="11" height="6.5" rx="1.2" />
+    <line x1="8" y1="2" x2="8" y2="5.5" />
+    <line x1="6.2" y1="3.75" x2="9.8" y2="3.75" />
+  </Svg>
+);
+
+export const TableAddRowAfterIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="2.5" y="2.5" width="11" height="6.5" rx="1.2" />
+    <line x1="8" y1="10.5" x2="8" y2="14" />
+    <line x1="6.2" y1="12.25" x2="9.8" y2="12.25" />
+  </Svg>
+);
+
+export const TableAddColBeforeIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="7" y="2.5" width="6.5" height="11" rx="1.2" />
+    <line x1="2" y1="8" x2="5.5" y2="8" />
+    <line x1="3.75" y1="6.2" x2="3.75" y2="9.8" />
+  </Svg>
+);
+
+export const TableAddColAfterIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="2.5" y="2.5" width="6.5" height="11" rx="1.2" />
+    <line x1="10.5" y1="8" x2="14" y2="8" />
+    <line x1="12.25" y1="6.2" x2="12.25" y2="9.8" />
+  </Svg>
+);
+
+export const TableDeleteRowIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="2.5" y="3" width="11" height="5" rx="1.2" />
+    <line x1="5.5" y1="11.5" x2="10.5" y2="11.5" />
+  </Svg>
+);
+
+export const TableDeleteColIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <rect x="3" y="2.5" width="5" height="11" rx="1.2" />
+    <line x1="10.5" y1="8" x2="14" y2="8" />
+  </Svg>
+);
+
+export const AlignLeftIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <line x1="2.5" y1="4" x2="13.5" y2="4" />
+    <line x1="2.5" y1="8" x2="10" y2="8" />
+    <line x1="2.5" y1="12" x2="12" y2="12" />
+  </Svg>
+);
+
+export const AlignCenterIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <line x1="2.5" y1="4" x2="13.5" y2="4" />
+    <line x1="4.5" y1="8" x2="11.5" y2="8" />
+    <line x1="3.5" y1="12" x2="12.5" y2="12" />
+  </Svg>
+);
+
+export const AlignRightIcon = ({ size = 13 }: { size?: number }) => (
+  <Svg size={size} strokeWidth={1.4}>
+    <line x1="2.5" y1="4" x2="13.5" y2="4" />
+    <line x1="6" y1="8" x2="13.5" y2="8" />
+    <line x1="4" y1="12" x2="13.5" y2="12" />
   </Svg>
 );
 
 export const EmptyBookIcon = () => (
-  <Svg size={24} viewBox="0 0 24 24" strokeWidth={1.2} className="mx-auto mb-2" style={{ opacity: 0.3 }}>
-    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-    <line x1="8" y1="7" x2="16" y2="7" /><line x1="8" y1="11" x2="13" y2="11" />
+  <Svg size={22} viewBox="0 0 24 24" strokeWidth={1.3} className="mx-auto mb-2" style={{ opacity: 0.35 }}>
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+    <line x1="8" y1="7" x2="16" y2="7" />
+    <line x1="8" y1="11" x2="13" y2="11" />
   </Svg>
 );
 
-export function FileTypeIcon({ name, isDirectory }: { name: string; isDirectory: boolean }) {
+export function FileTypeIcon({ name, isDirectory, active = false }: { name: string; isDirectory: boolean; active?: boolean }) {
   if (isDirectory) {
     return (
-      <Svg size={14} strokeWidth={1.3} style={{ color: 'var(--accent)', opacity: 0.7 }}>
-        <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2l1.5 2H12.5A1.5 1.5 0 0 1 14 6.5v5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z" />
-      </Svg>
+      <FolderIcon
+        size={14}
+        style={{ color: active ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+      />
     );
   }
   if (CODE_EXT_RE.test(name)) {
-    return <CodeIcon size={14} strokeWidth={1.3} style={{ color: 'var(--text-dim)' }} />;
+    return <CodeIcon size={14} strokeWidth={1.4} style={{ color: active ? 'var(--text-primary)' : 'var(--text-dim)' }} />;
   }
   const isMd = MD_EXT_RE.test(name);
   return (
-    <Svg size={14} strokeWidth={1.3} style={{ color: isMd ? 'var(--accent)' : 'var(--text-dim)' }}>
-      <path d="M3 2.5A1.5 1.5 0 0 1 4.5 1h5l4 4v8.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 3 14.5z" />
-      <polyline points="9.5,1 9.5,5 13.5,5" />
-      {isMd && <><line x1="5.5" y1="8.5" x2="10.5" y2="8.5" /><line x1="5.5" y1="10.5" x2="9" y2="10.5" /></>}
-    </Svg>
+    <FileDocIcon
+      size={14}
+      isMarkdown={isMd}
+      style={{ color: active ? 'var(--text-primary)' : isMd ? 'var(--text-secondary)' : 'var(--text-dim)' }}
+    />
   );
 }

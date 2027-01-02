@@ -2,9 +2,9 @@ import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useR
 import { commands } from '../../lib/commands';
 import { getActiveEditorAdapter, isMarkdownFile, type TocItem } from '../../lib/editorAdapter';
 import { editorFonts } from '../../lib/editorFonts';
-import { editorThemes, getTheme } from '../../lib/editorThemes';
+import { editorThemes } from '../../lib/editorThemes';
 import { highlightThemes } from '../../lib/highlightThemes';
-import { formatShortcut, useT } from '../../lib/i18n';
+import { useT } from '../../lib/i18n';
 import { countWordsFast } from '../../lib/markdown';
 import { usePlugins } from '../../lib/pluginRegistry';
 import {
@@ -21,7 +21,7 @@ import { useEditorStore } from '../../stores/editorStore';
 import { useToastStore } from '../../stores/toastStore';
 import type { TabInfo } from '../../stores/workspaceStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { CloseIcon, CodeIcon, SearchIcon, SidebarToggleIcon, Svg, ViewModeIcon } from '../Common/Icons';
+import { CloseIcon } from '../Common/Icons';
 import { EditorWrapper } from '../Editor/EditorWrapper';
 import { FileTree } from '../FileTree/FileTree';
 import { TocView } from '../FileTree/TocView';
@@ -37,10 +37,7 @@ const SearchPanel = lazy(() =>
   import('../Search/SearchPanel').then((m) => ({ default: m.SearchPanel })),
 );
 
-const VIEW_MODES = ['wysiwyg', 'source'] as const;
 const IMAGE_DROP_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
-const TOOLBAR_ICON_BTN_CLASS =
-  'flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150 shrink-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]';
 
 function countLinesFast(text: string): number {
   let count = 1;
@@ -204,9 +201,6 @@ export function AppLayout() {
   const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
   const sidebarWidth = useEditorStore((s) => s.sidebarWidth);
   const setSidebarWidth = useEditorStore((s) => s.setSidebarWidth);
-  const theme = useEditorStore((s) => s.theme);
-  const cycleTheme = useEditorStore((s) => s.cycleTheme);
-  const themeDef = getTheme(theme) || editorThemes[0];
 
   const togglePalette = useCallback(() => {
     palette.setIsOpen((prev) => {
@@ -697,7 +691,15 @@ export function AppLayout() {
 
       {isDragOver && (
         <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center ring-2 ring-[var(--accent)] ring-inset drag-over-overlay">
-          <div className="rounded-2xl border px-6 py-5 text-center shadow-2xl" style={{ background: 'var(--bg-elevated)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}>
+          <div
+            className="rounded-[var(--radius-modal)] border px-6 py-5 text-center"
+            style={{
+              background: 'var(--bg-elevated)',
+              borderColor: 'var(--accent)',
+              color: 'var(--text-primary)',
+              boxShadow: 'var(--shadow-modal)',
+            }}
+          >
             <div className="text-sm font-medium">{dragKind === 'folder' ? t('drag.dropFolder') : dragKind === 'mixed' ? t('drag.dropMixed') : t('drag.dropFile')}</div>
             <div className="mt-1 text-xs" style={{ color: 'var(--text-dim)' }}>{t('drag.dropHint')}</div>
           </div>
@@ -706,144 +708,66 @@ export function AppLayout() {
 
       <div
         className="h-full flex flex-col"
-        style={{ backgroundColor: 'var(--bg-base)', color: 'var(--text-primary)' }}
+        style={{ backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }}
       >
-        {/* ===== Menu Bar ===== */}
-        <TitleBar onOpenPalette={palette.open} onOpenPluginManager={pluginManager.open} />
-
-        {/* ===== Toolbar ===== */}
-        <div
-          className="flex items-center h-10 px-3 gap-2 sm:gap-3 border-b shrink-0 select-none min-w-0 overflow-hidden"
-          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-app)' }}
-        >
-          <button
-            type="button"
-            aria-label={t('toolbar.toggleFileTree')}
-            title={t('toolbar.toggleFileTree')}
-            onClick={handleToggleFileTree}
-            className={TOOLBAR_ICON_BTN_CLASS}
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <SidebarToggleIcon open={showFileTree} />
-          </button>
-
-          {/* View mode segmented control (Markdown) / Code badge */}
-          {activeTab && (
-            isMd ? (
-              <div
-                className="flex rounded-lg overflow-hidden p-0.5 shrink-0"
-                style={{ border: '1px solid var(--border)', background: 'var(--bg-base)' }}
-                title={formatShortcut('Ctrl+/')}
-              >
-                {VIEW_MODES.map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => handleSwitchViewMode(mode)}
-                    aria-pressed={effectiveMode === mode}
-                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs rounded-md transition-all duration-150 whitespace-nowrap"
-                    style={{
-                      color: effectiveMode === mode ? 'var(--accent-contrast)' : 'var(--text-dim)',
-                      background: effectiveMode === mode ? 'var(--accent)' : 'transparent',
-                      fontWeight: effectiveMode === mode ? 600 : 500,
-                    }}
-                  >
-                    <ViewModeIcon mode={mode} />
-                    <span>{viewModeLabels[mode]}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div
-                className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md shrink-0"
-                style={{
-                  border: '1px solid var(--border)',
-                  background: 'var(--bg-base)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                <CodeIcon size={12} strokeWidth={1.5} />
-                <span>{t('toolbar.codeFileBadge')}</span>
-              </div>
-            )
-          )}
-
-          <span
-            className="micro-label min-w-0 flex-1 truncate normal-case tracking-normal max-sm:hidden"
-            style={{ color: 'var(--text-dim)', fontSize: '11px', fontWeight: 500, letterSpacing: '0.02em', textTransform: 'none' }}
-          >
-            {root || t('toolbar.noFolderOpen')}
-          </span>
-
-          <div className="ml-auto flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              aria-label={t('search.title')}
-              title={t('search.title')}
-              onClick={handleToggleSearchPanel}
-              className={`relative flex items-center justify-center w-7 h-7 rounded-md text-xs transition-all duration-150 ${
-                search.isOpen ? '' : 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
-              style={{
-                color: search.isOpen ? 'var(--accent)' : 'var(--text-secondary)',
-                background: search.isOpen ? 'var(--accent-muted)' : 'transparent',
-              }}
-            >
-              <SearchIcon />
-            </button>
-
-            <button
-              type="button"
-              onClick={cycleTheme}
-              className={TOOLBAR_ICON_BTN_CLASS}
-              style={{ color: 'var(--text-secondary)' }}
-              title={t('toolbar.themeCycleTooltip', { name: t(`editorTheme.${themeDef.id}`) })}
-            >
-              <Svg size={14} stroke={themeDef.iconColor}>
-                <path d={themeDef.iconPath} />
-              </Svg>
-            </button>
-          </div>
-        </div>
+        {/* ===== Unified Top Bar (Menu + Mode + Search + Theme) ===== */}
+        <TitleBar
+          onOpenPalette={palette.open}
+          onOpenPluginManager={pluginManager.open}
+          showFileTree={showFileTree}
+          onToggleFileTree={handleToggleFileTree}
+          hasActiveTab={Boolean(activeTab)}
+          isMarkdown={isMd}
+          effectiveMode={effectiveMode}
+          onSwitchViewMode={handleSwitchViewMode}
+          searchOpen={search.isOpen}
+          onToggleSearchPanel={handleToggleSearchPanel}
+        />
 
         {/* ===== Main content area ===== */}
-        <div className="flex flex-1 min-h-0 overflow-hidden">
-          {/* File Tree */}
+        <div className="flex flex-1 min-h-0 overflow-hidden px-2 pb-1 gap-1.5">
+          {/* File Tree / Outline Sidebar */}
           <div
             ref={sidebarRef}
             onMouseDown={handleSidebarMouseDown}
             onMouseMove={handleSidebarMouseMove}
             onMouseLeave={() => setIsBorderHover(false)}
-            className="shrink-0 min-h-0 border-r overflow-hidden sidebar-panel"
+            className="shrink-0 min-h-0 overflow-hidden sidebar-panel relative"
             style={{
               width: showFileTree ? `${effectiveSidebarWidth}px` : '0px',
-              borderColor: 'var(--border)',
               cursor: isBorderHover ? 'col-resize' : undefined,
             }}
           >
             {showFileTree && (
-              <div className="h-full min-h-0 flex flex-col">
-                <div className="flex items-stretch border-b shrink-0" style={{ borderColor: 'var(--border)' }}>
-                  {(['files', 'outline'] as const).map((tabKey) => {
-                    const isCurrent = sidebarTab === tabKey;
-                    return (
-                      <button
-                        key={tabKey}
-                        type="button"
-                        onClick={() => setSidebarTab(tabKey)}
-                        className="relative flex-1 flex items-center justify-center h-8 text-xs transition-colors"
-                        style={{
-                          color: isCurrent ? 'var(--text-primary)' : 'var(--text-secondary)',
-                          background: isCurrent ? 'var(--bg-base)' : 'transparent',
-                        }}
-                      >
-                        {t(tabKey === 'files' ? 'sidebar.tabFiles' : 'sidebar.tabOutline')}
-                        {isCurrent && (
-                          <span className="absolute inset-x-0 bottom-0 h-0.5" style={{ background: 'var(--accent)' }} />
-                        )}
-                      </button>
-                    );
-                  })}
+              <div className="h-full min-h-0 flex flex-col pr-1">
+                <div className="px-1.5 pt-1 pb-2 shrink-0">
+                  <div
+                    className="flex items-center p-0.5 rounded-[var(--radius-control)]"
+                    style={{
+                      background: 'var(--bg-base)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    {(['files', 'outline'] as const).map((tabKey) => {
+                      const isCurrent = sidebarTab === tabKey;
+                      return (
+                        <button
+                          key={tabKey}
+                          type="button"
+                          onClick={() => setSidebarTab(tabKey)}
+                          className="flex-1 flex items-center justify-center h-6 text-[11.5px] rounded-[var(--radius-micro)] transition-all duration-150"
+                          style={{
+                            color: isCurrent ? 'var(--text-primary)' : 'var(--text-dim)',
+                            background: isCurrent ? 'var(--bg-elevated)' : 'transparent',
+                            boxShadow: isCurrent ? 'var(--shadow-xs)' : 'none',
+                            fontWeight: isCurrent ? 500 : 400,
+                          }}
+                        >
+                          {t(tabKey === 'files' ? 'sidebar.tabFiles' : 'sidebar.tabOutline')}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div key={sidebarTab} className="flex-1 min-h-0 overflow-hidden animate-tab-fade-in">
@@ -857,14 +781,13 @@ export function AppLayout() {
             )}
           </div>
 
-          {/* Editor area */}
-          <div className="flex-1 flex flex-col min-w-0" style={{ background: 'var(--bg-base)' }}>
+          {/* Editor area — Floating Paper Sheet */}
+          <div className="flex-1 flex flex-col min-w-0 min-h-0">
             {tabs.length > 0 && (
               <div
                 ref={tabBarRef}
                 onWheel={handleTabBarWheel}
-                className="flex items-end h-10 shrink-0 overflow-x-auto px-2 gap-0.5"
-                style={{ background: 'var(--bg-app)' }}
+                className="flex items-center h-[34px] shrink-0 overflow-x-auto pb-1.5 gap-1"
               >
                 {tabs.map((tab) => {
                   const isActive = tab.path === activeTabPath;
@@ -873,18 +796,17 @@ export function AppLayout() {
                       key={tab.path}
                       data-tab-active={isActive ? 'true' : undefined}
                       onClick={() => setActiveTab(tab.path)}
-                      className={`group relative flex items-center gap-2 h-9 px-3.5 text-xs cursor-pointer select-none shrink-0 transition-all duration-150 rounded-t-lg ${
+                      className={`group relative flex items-center gap-1.5 h-7 px-2.5 text-xs cursor-pointer select-none shrink-0 transition-all duration-150 rounded-[var(--radius-control)] ${
                         isActive ? '' : 'hover:bg-[var(--bg-hover)]'
                       }`}
                       style={{
                         color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
                         background: isActive ? 'var(--bg-elevated)' : 'transparent',
-                        fontWeight: isActive ? 600 : 500,
+                        border: isActive ? '1px solid var(--border-hairline)' : '1px solid transparent',
+                        boxShadow: isActive ? 'var(--shadow-xs)' : 'none',
+                        fontWeight: isActive ? 500 : 400,
                       }}
                     >
-                      {isActive && (
-                        <span className="absolute inset-x-2 top-0 h-[2px] rounded-full" style={{ background: 'var(--accent)' }} />
-                      )}
                       {tab.isDirty && (
                         <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />
                       )}
@@ -896,12 +818,12 @@ export function AppLayout() {
                           e.stopPropagation();
                           void handleCloseTab(tab);
                         }}
-                        className={`flex items-center justify-center w-4 h-4 rounded transition-all text-xs leading-none hover:bg-[var(--accent-muted)] hover:text-[var(--accent)] ${
-                          isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        className={`flex items-center justify-center w-4 h-4 rounded-[var(--radius-micro)] transition-all text-xs leading-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
+                          isActive ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
                         }`}
                         style={{ color: 'var(--text-dim)' }}
                       >
-                        <CloseIcon size={10} strokeWidth={1.5} />
+                        <CloseIcon size={9} strokeWidth={1.5} />
                       </button>
                     </div>
                   );
@@ -909,10 +831,14 @@ export function AppLayout() {
               </div>
             )}
 
-            {/* Editor */}
+            {/* Floating Paper Canvas */}
             <div
-              className="flex-1 flex overflow-hidden"
-              style={tabs.length > 0 ? { background: 'var(--bg-elevated)' } : undefined}
+              className="flex-1 flex min-h-0 overflow-hidden rounded-[var(--radius-sheet)] border"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border-hairline)',
+                boxShadow: 'var(--shadow-xs)',
+              }}
             >
               {activeTab ? (
                 effectiveMode === 'wysiwyg' ? (
@@ -941,19 +867,18 @@ export function AppLayout() {
 
           {/* Search Panel (right side) */}
           <div
-            className="shrink-0 self-stretch min-h-0 border-l overflow-hidden"
+            className="shrink-0 self-stretch min-h-0 overflow-hidden"
             aria-hidden={!search.isOpen}
             inert={!search.isOpen ? true : undefined}
             style={{
               width: search.isOpen ? '280px' : '0px',
               visibility: search.isOpen ? 'visible' : 'hidden',
-              borderColor: 'var(--border)',
               transition: 'width 0.2s ease, visibility 0.2s ease',
             }}
           >
             <div className="w-[280px] h-full min-h-0 flex flex-col">
               {search.everOpened && (
-                <Suspense fallback={<div className="h-full w-full" style={{ background: 'var(--bg-surface)' }} />}>
+                <Suspense fallback={<div className="h-full w-full rounded-[var(--radius-sheet)]" style={{ background: 'var(--bg-surface)' }} />}>
                   <SearchPanel isOpen={search.isOpen} onClose={search.close} />
                 </Suspense>
               )}
@@ -963,44 +888,43 @@ export function AppLayout() {
 
         {/* ===== Status Bar ===== */}
         <div
-          className="flex items-center h-7 px-3 sm:px-4 gap-3 sm:gap-5 select-none shrink-0 border-t min-w-0 overflow-hidden"
+          className="flex items-center h-6 px-3 gap-3 sm:gap-4 select-none shrink-0 min-w-0 overflow-hidden text-[11px]"
           style={{
             background: 'var(--bg-app)',
-            borderColor: 'var(--border)',
             color: 'var(--text-dim)',
           }}
         >
-          <span className="flex items-center gap-2 min-w-0 truncate whitespace-nowrap">
+          <span className="flex items-center gap-2 min-w-0 truncate whitespace-nowrap tabular-nums">
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{
                 background:
                   saveStatus === 'error'
-                    ? '#e05050'
+                    ? 'var(--status-danger)'
                     : saveStatus === 'saving' || saveStatus === 'unsaved'
                       ? 'var(--accent)'
                       : 'var(--text-dim)',
-                opacity: saveStatus === 'error' || saveStatus === 'saving' || saveStatus === 'unsaved' ? 1 : 0.5,
+                opacity: saveStatus === 'error' || saveStatus === 'saving' || saveStatus === 'unsaved' ? 1 : 0.4,
               }}
             />
-            <span className="micro-label shrink-0" style={{ color: 'var(--text-secondary)' }}>
+            <span className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
               {activeTab ? t('status.lines', { n: lineCount }) : t('status.noFile')}
             </span>
             {activeTab && (
               <>
-                <span className="micro-label shrink-0">{t('status.words', { n: wordCount.words })}</span>
-                <span className="micro-label hidden sm:inline shrink-0">{t('status.chars', { n: wordCount.chars })}</span>
+                <span className="shrink-0">{t('status.words', { n: wordCount.words })}</span>
+                <span className="hidden sm:inline shrink-0">{t('status.chars', { n: wordCount.chars })}</span>
               </>
             )}
           </span>
 
-          <span className="micro-label shrink-0 whitespace-nowrap">{saveStatusLabel}</span>
+          <span className="shrink-0 whitespace-nowrap">{saveStatusLabel}</span>
 
-          <span className="ml-auto flex items-center gap-3 sm:gap-5 shrink-0 whitespace-nowrap">
-            {activeModeLabel && <span className="micro-label">{activeModeLabel}</span>}
-            <span className="micro-label hidden md:inline">{t('status.utf8')}</span>
-            {isMd && <span className="micro-label hidden md:inline">{t('status.markdown')}</span>}
-            <span className="micro-label" style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+          <span className="ml-auto flex items-center gap-3 sm:gap-4 shrink-0 whitespace-nowrap tabular-nums">
+            {activeModeLabel && <span>{activeModeLabel}</span>}
+            <span className="hidden md:inline">{t('status.utf8')}</span>
+            {isMd && <span className="hidden md:inline">{t('status.markdown')}</span>}
+            <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>
               {fontSize}px
             </span>
           </span>

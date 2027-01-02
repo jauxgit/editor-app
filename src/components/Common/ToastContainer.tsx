@@ -4,10 +4,10 @@ import { useToastStore, type ToastType } from '../../stores/toastStore'
 import { useUpdateStore } from '../../stores/updateStore'
 
 const toastAccent: Record<ToastType, string> = {
-  success: '#3d9a5f',
-  error: '#e05252',
+  success: 'var(--status-success)',
+  error: 'var(--status-danger)',
   info: 'var(--accent)',
-  warning: '#d98e1e',
+  warning: 'var(--status-warning)',
 }
 
 const toastIcon: Record<ToastType, string> = {
@@ -27,22 +27,22 @@ function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type:
 
   return (
     <div
-      className="pointer-events-auto rounded-xl border px-4 py-3 transition-all duration-200"
+      className="pointer-events-auto rounded-[var(--radius-sheet)] border px-3.5 py-3 transition-all duration-200"
       style={{
         background: 'var(--bg-elevated)',
-        borderColor: 'var(--border)',
+        borderColor: 'var(--border-hairline)',
         color: 'var(--text-primary)',
-        boxShadow: '0 12px 32px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)',
+        boxShadow: 'var(--shadow-float)',
         transform: enter ? 'translateY(0)' : 'translateY(10px)',
         opacity: enter ? 1 : 0,
       }}
     >
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-2.5">
         <span
           className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${type === 'success' || type === 'info' ? 'mark-ping' : ''}`}
-          style={{ color: toastAccent[type], background: 'var(--bg-hover)' }}
+          style={{ color: toastAccent[type], background: 'var(--bg-base)' }}
         >
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
             <path d={toastIcon[type]} />
           </svg>
         </span>
@@ -56,10 +56,8 @@ function ToastItem({ id, type, message, detail, onDismiss }: { id: string; type:
         </div>
         <button
           onClick={() => onDismiss(id)}
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--text-dim)' }}
-          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-          onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           aria-label={t('toast.dismiss')}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">

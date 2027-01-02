@@ -17,25 +17,26 @@ export function UpdateToast() {
   if (status === 'idle' || status === 'latest' || status === 'checking') return null
 
   const accent =
-    status === 'error' ? '#ef4444' : status === 'ready' ? '#22c55e' : 'var(--accent)'
+    status === 'error' ? 'var(--status-danger)' : status === 'ready' ? 'var(--status-success)' : 'var(--accent)'
 
   return (
     <div
       data-update-toast
-      className="fixed right-4 bottom-10 z-[71] w-[min(360px,calc(100vw-2rem))] pointer-events-none"
+      className="fixed right-4 bottom-8 z-[71] w-[min(360px,calc(100vw-2rem))] pointer-events-none"
     >
       <div
-        className="pointer-events-auto rounded-lg border px-3.5 py-3 shadow-xl transition-all"
+        className="pointer-events-auto rounded-[var(--radius-sheet)] border px-3.5 py-3 transition-all"
         style={{
           background: 'var(--bg-elevated)',
-          borderColor: 'var(--border)',
+          borderColor: 'var(--border-hairline)',
           color: 'var(--text-primary)',
+          boxShadow: 'var(--shadow-float)',
         }}
       >
         <div className="flex items-start gap-2.5">
           <span
             className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full"
-            style={{ color: accent, background: 'var(--bg-hover)' }}
+            style={{ color: accent, background: 'var(--bg-base)' }}
           >
             <svg
               width="13"
@@ -73,7 +74,7 @@ export function UpdateToast() {
                 <div className="mt-2.5 flex gap-2">
                   <button
                     onClick={() => void startDownload()}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                    className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium transition-colors"
                     style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--accent-hover)')}
                     onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--accent)')}
@@ -82,8 +83,8 @@ export function UpdateToast() {
                   </button>
                   <button
                     onClick={dismissPrompt}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
-                    style={{ background: 'var(--bg-hover)', color: 'var(--text-secondary)' }}
+                    className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
                   >
                     {t('toast.updateLater')}
                   </button>
@@ -122,7 +123,7 @@ export function UpdateToast() {
                 <div className="mt-2.5 flex gap-2">
                   <button
                     onClick={() => void installAndRestart()}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                    className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium transition-colors"
                     style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--accent-hover)')}
                     onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--accent)')}
@@ -131,8 +132,8 @@ export function UpdateToast() {
                   </button>
                   <button
                     onClick={dismissPrompt}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
-                    style={{ background: 'var(--bg-hover)', color: 'var(--text-secondary)' }}
+                    className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
                   >
                     {t('toast.updateLater')}
                   </button>
@@ -149,15 +150,15 @@ export function UpdateToast() {
                 <div className="mt-2.5 flex gap-2">
                   <button
                     onClick={() => void checkForUpdates({ silent: false })}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                    className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium transition-colors"
                     style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
                   >
                     {t('about.checkUpdate')}
                   </button>
                   <button
                     onClick={dismissPrompt}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
-                    style={{ background: 'var(--bg-hover)', color: 'var(--text-secondary)' }}
+                    className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
                   >
                     {t('toast.updateLater')}
                   </button>
@@ -168,10 +169,8 @@ export function UpdateToast() {
 
           <button
             onClick={dismissPrompt}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: 'var(--text-dim)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
             aria-label={t('toast.dismiss')}
           >
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">

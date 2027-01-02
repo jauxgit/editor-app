@@ -40,8 +40,8 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
     >
       {/* Header */}
       <div
-        className="flex items-center justify-between px-5 py-4 border-b"
-        style={{ borderColor: 'var(--border)' }}
+        className="flex items-center justify-between px-5 py-3.5 border-b"
+        style={{ borderColor: 'var(--border-subtle)' }}
       >
         <h2 id="settings-dialog-title" className="text-[15px] font-semibold tracking-tight">
           {t('settings.title')}
@@ -49,49 +49,56 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
         <ModalCloseButton onClick={onClose} ariaLabel={t('about.close')} />
       </div>
 
-      {/* Tabs */}
-      <div
-        role="tablist"
-        className="flex items-stretch border-b shrink-0 px-4"
-        style={{ borderColor: 'var(--border)' }}
-      >
-        {(['editor', 'theme', 'language'] as SettingsTab[]).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab}
-            onClick={() => setActiveTab(tab)}
-            className="relative px-4 py-2.5 text-xs font-medium transition-colors"
-            style={{
-              color: activeTab === tab ? 'var(--text-primary)' : 'var(--text-secondary)',
-            }}
-          >
-            {t(`settings.${tab}`)}
-            {activeTab === tab && (
-              <span
-                className="absolute inset-x-0 bottom-0 h-0.5"
-                style={{ background: 'var(--accent)' }}
-              />
-            )}
-          </button>
-        ))}
+      {/* Segmented Tabs */}
+      <div className="px-5 pt-3 pb-1 shrink-0">
+        <div
+          role="tablist"
+          className="inline-flex p-0.5 rounded-[var(--radius-control)] border"
+          style={{
+            background: 'var(--bg-base)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          {(['editor', 'theme', 'language'] as SettingsTab[]).map((tab) => {
+            const isSelected = activeTab === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => setActiveTab(tab)}
+                className="px-3.5 py-1.5 text-xs rounded-[var(--radius-micro)] transition-all duration-150"
+                style={{
+                  color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  background: isSelected ? 'var(--bg-elevated)' : 'transparent',
+                  boxShadow: isSelected ? 'var(--shadow-xs)' : 'none',
+                  fontWeight: isSelected ? 500 : 400,
+                }}
+              >
+                {t(`settings.${tab}`)}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Content */}
-      <div className="max-h-80 overflow-y-auto px-5 py-4 space-y-4">
+      <div className="max-h-80 overflow-y-auto px-5 py-4 space-y-5">
         {activeTab === 'editor' && (
           <>
             {/* Font size */}
             <div>
-              <label
-                className="text-xs font-medium block mb-1.5"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {t('settings.fontSize')}: <span className="font-mono">{fontSize}px</span>
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                  {t('settings.fontSize')}
+                </label>
+                <span className="font-mono text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  {fontSize}px
+                </span>
+              </div>
               <div className="flex items-center gap-3">
-                <span className="text-xs" style={{ color: 'var(--text-dim)' }}>
+                <span className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-dim)' }}>
                   10
                 </span>
                 <input
@@ -103,11 +110,11 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
                   onChange={(e) => setFontSize(Number(e.target.value))}
                   className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer"
                   style={{
-                    background: 'var(--border)',
+                    background: 'var(--bg-active)',
                     accentColor: 'var(--accent)',
                   }}
                 />
-                <span className="text-xs" style={{ color: 'var(--text-dim)' }}>
+                <span className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-dim)' }}>
                   24
                 </span>
               </div>
@@ -116,63 +123,77 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
             {/* Font family */}
             <div>
               <label
-                className="text-xs font-medium block mb-1.5"
-                style={{ color: 'var(--text-secondary)' }}
+                className="text-xs font-medium block mb-2"
+                style={{ color: 'var(--text-primary)' }}
               >
                 {t('settings.font')}
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {editorFonts.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setFont(f.id)}
-                    className="px-2.5 py-1.5 text-xs rounded-lg transition-all border"
-                    style={{
-                      borderColor: font === f.id ? 'var(--accent)' : 'var(--border)',
-                      background: font === f.id ? 'var(--accent-muted)' : 'var(--bg-base)',
-                      color: font === f.id ? 'var(--accent)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {t(`editorFont.${f.id}`)}
-                  </button>
-                ))}
+                {editorFonts.map((f) => {
+                  const active = font === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFont(f.id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-[var(--radius-control)] transition-all border"
+                      style={{
+                        borderColor: active ? 'var(--border-strong)' : 'var(--border-hairline)',
+                        background: active ? 'var(--bg-elevated)' : 'var(--bg-base)',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        boxShadow: active ? 'var(--shadow-xs)' : 'none',
+                        fontWeight: active ? 500 : 400,
+                      }}
+                    >
+                      {active && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />}
+                      <span>{t(`editorFont.${f.id}`)}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {/* Auto save */}
-            <div className="flex items-center gap-2.5">
-              <button
-                id="settings-autosave-switch"
-                type="button"
-                role="switch"
-                aria-checked={autoSave}
-                aria-label={t('settings.autoSave')}
-                onClick={() => useEditorStore.getState().setAutoSave(!autoSave)}
-                className="w-8 h-4 rounded-full transition-colors relative shrink-0 cursor-pointer"
-                style={{
-                  background: autoSave ? 'var(--accent)' : 'var(--border)',
-                }}
-              >
-                <span
-                  className="w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all block"
-                  style={{ left: autoSave ? '18px' : '2px' }}
-                />
-              </button>
-              <label
-                htmlFor="settings-autosave-switch"
-                className="text-xs font-medium cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {t('settings.autoSave')}
-              </label>
-            </div>
+            <div className="pt-1 border-t space-y-4" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between pt-2">
+                <label
+                  htmlFor="settings-autosave-switch"
+                  className="text-xs font-medium cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {t('settings.autoSave')}
+                </label>
+                <button
+                  id="settings-autosave-switch"
+                  type="button"
+                  role="switch"
+                  aria-checked={autoSave}
+                  aria-label={t('settings.autoSave')}
+                  onClick={() => useEditorStore.getState().setAutoSave(!autoSave)}
+                  className="w-8 h-[18px] rounded-full transition-colors relative shrink-0 cursor-pointer"
+                  style={{
+                    background: autoSave ? 'var(--accent)' : 'var(--bg-active)',
+                  }}
+                >
+                  <span
+                    className="w-3.5 h-3.5 rounded-full bg-white absolute top-[2px] transition-all block"
+                    style={{
+                      left: autoSave ? '16px' : '2px',
+                      boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                    }}
+                  />
+                </button>
+              </div>
 
-            <div>
-              <label className="text-xs font-medium block mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                {t('settings.autoSaveDelay')}
-              </label>
-              <div className="flex items-center gap-3">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {t('settings.autoSaveDelay')}
+                  </label>
+                  <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    {(autoSaveDelay / 1000).toFixed(1)}s
+                  </span>
+                </div>
                 <input
                   type="range"
                   min="500"
@@ -180,12 +201,9 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
                   step="500"
                   value={autoSaveDelay}
                   onChange={(e) => setAutoSaveDelay(Number(e.target.value))}
-                  className="flex-1 h-1.5 rounded-full appearance-none cursor-pointer"
-                  style={{ background: 'var(--border)', accentColor: 'var(--accent)' }}
+                  className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
+                  style={{ background: 'var(--bg-active)', accentColor: 'var(--accent)' }}
                 />
-                <span className="w-14 text-right text-xs" style={{ color: 'var(--text-dim)' }}>
-                  {(autoSaveDelay / 1000).toFixed(1)}s
-                </span>
               </div>
             </div>
           </>
@@ -197,37 +215,42 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
             <div>
               <label
                 className="text-xs font-medium block mb-2"
-                style={{ color: 'var(--text-secondary)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {t('settings.theme')}
               </label>
               <div className="grid grid-cols-2 gap-2">
-                {editorThemes.map((th) => (
-                  <button
-                    key={th.id}
-                    type="button"
-                    onClick={() => setTheme(th.id)}
-                    className="flex items-center gap-2 px-3 py-2.5 text-xs rounded-lg transition-all border text-left"
-                    style={{
-                      borderColor: theme === th.id ? 'var(--accent)' : 'var(--border)',
-                      background: theme === th.id ? 'var(--accent-muted)' : 'var(--bg-base)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      stroke={th.iconColor}
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
+                {editorThemes.map((th) => {
+                  const active = theme === th.id;
+                  return (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => setTheme(th.id)}
+                      className="flex items-center gap-2.5 px-3 py-2 text-xs rounded-[var(--radius-control)] transition-all border text-left"
+                      style={{
+                        borderColor: active ? 'var(--border-strong)' : 'var(--border-hairline)',
+                        background: active ? 'var(--bg-elevated)' : 'var(--bg-base)',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        boxShadow: active ? 'var(--shadow-xs)' : 'none',
+                        fontWeight: active ? 500 : 400,
+                      }}
                     >
-                      <path d={th.iconPath} />
-                    </svg>
-                    <span className="truncate">{t(`editorTheme.${th.id}`)}</span>
-                  </button>
-                ))}
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0 border"
+                        style={{
+                          background: th.vars['--bg-elevated'],
+                          borderColor: th.iconColor,
+                          boxShadow: `inset 0 0 0 2px ${th.iconColor}`,
+                        }}
+                      />
+                      <span className="truncate flex-1">{t(`editorTheme.${th.id}`)}</span>
+                      {active && (
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -235,27 +258,32 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
             <div>
               <label
                 className="text-xs font-medium block mb-2"
-                style={{ color: 'var(--text-secondary)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {t('settings.highlightTheme')}
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {highlightThemes.map((ht) => (
-                  <button
-                    key={ht.id}
-                    type="button"
-                    onClick={() => setHighlightTheme(ht.id)}
-                    className="px-2.5 py-1.5 text-xs rounded-lg transition-all border"
-                    style={{
-                      borderColor: highlightTheme === ht.id ? 'var(--accent)' : 'var(--border)',
-                      background:
-                        highlightTheme === ht.id ? 'var(--accent-muted)' : 'var(--bg-base)',
-                      color: highlightTheme === ht.id ? 'var(--accent)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {ht.label}
-                  </button>
-                ))}
+                {highlightThemes.map((ht) => {
+                  const active = highlightTheme === ht.id;
+                  return (
+                    <button
+                      key={ht.id}
+                      type="button"
+                      onClick={() => setHighlightTheme(ht.id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-[var(--radius-control)] transition-all border"
+                      style={{
+                        borderColor: active ? 'var(--border-strong)' : 'var(--border-hairline)',
+                        background: active ? 'var(--bg-elevated)' : 'var(--bg-base)',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        boxShadow: active ? 'var(--shadow-xs)' : 'none',
+                        fontWeight: active ? 500 : 400,
+                      }}
+                    >
+                      {active && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />}
+                      <span>{ht.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </>
@@ -265,26 +293,32 @@ export function SettingsDialog({ isOpen, onClose }: Props) {
           <div>
             <label
               className="text-xs font-medium block mb-2"
-              style={{ color: 'var(--text-secondary)' }}
+              style={{ color: 'var(--text-primary)' }}
             >
               {t('settings.language')}
             </label>
             <div className="flex gap-2">
-              {(['en', 'zh'] as const).map((lang) => (
-                <button
-                  key={lang}
-                  type="button"
-                  onClick={() => setLanguage(lang)}
-                  className="flex-1 px-4 py-3 text-sm rounded-lg transition-all border text-center"
-                  style={{
-                    borderColor: language === lang ? 'var(--accent)' : 'var(--border)',
-                    background: language === lang ? 'var(--accent-muted)' : 'var(--bg-base)',
-                    color: language === lang ? 'var(--accent)' : 'var(--text-secondary)',
-                  }}
-                >
-                  {lang === 'en' ? 'English' : '中文'}
-                </button>
-              ))}
+              {(['en', 'zh'] as const).map((lang) => {
+                const active = language === lang;
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    onClick={() => setLanguage(lang)}
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs rounded-[var(--radius-control)] transition-all border"
+                    style={{
+                      borderColor: active ? 'var(--border-strong)' : 'var(--border-hairline)',
+                      background: active ? 'var(--bg-elevated)' : 'var(--bg-base)',
+                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      boxShadow: active ? 'var(--shadow-xs)' : 'none',
+                      fontWeight: active ? 500 : 400,
+                    }}
+                  >
+                    {active && <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: 'var(--accent)' }} />}
+                    <span>{lang === 'en' ? 'English' : '中文'}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

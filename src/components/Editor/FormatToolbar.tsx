@@ -1,7 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { EditorView } from '@codemirror/view'
 import type { Editor } from '@tiptap/core'
 import { formatShortcut, useT } from '../../lib/i18n'
+import {
+  BulletListIcon,
+  CheckIcon,
+  CloseIcon,
+  CodeIcon,
+  HrIcon,
+  LinkIcon,
+  OrderedListIcon,
+  QuoteIcon,
+  TableIcon,
+  TaskListIcon,
+} from '../Common/Icons'
 
 interface Props {
   view?: EditorView
@@ -16,11 +28,12 @@ interface Props {
 
 interface ToolbarButton {
   id: string
-  label: string
+  content: ReactNode
   titleKey: string
   shortcut?: string
   active?: boolean
   isLink?: boolean
+  group?: 'inline' | 'heading' | 'block'
   run: () => void
 }
 
@@ -173,37 +186,38 @@ export function FormatToolbar({ view, richEditor, validateLink, top, bottom, lef
 
   const buttons: ToolbarButton[] = richEditor
     ? [
-        { id: 'bold', label: 'B', titleKey: 'format.bold', shortcut: 'Mod+B', active: richEditor.isActive('bold'), run: () => richEditor.chain().focus().toggleBold().run() },
-        { id: 'italic', label: 'I', titleKey: 'format.italic', shortcut: 'Mod+I', active: richEditor.isActive('italic'), run: () => richEditor.chain().focus().toggleItalic().run() },
-        { id: 'strike', label: 'S', titleKey: 'format.strikethrough', active: richEditor.isActive('strike'), run: () => richEditor.chain().focus().toggleStrike().run() },
-        { id: 'code', label: '`', titleKey: 'format.inlineCode', active: richEditor.isActive('code'), run: () => richEditor.chain().focus().toggleCode().run() },
-        { id: 'link', label: '🔗', titleKey: 'format.link', active: richEditor.isActive('link'), isLink: true, run: () => {} },
-        { id: 'h1', label: 'H1', titleKey: 'format.h1', active: richEditor.isActive('heading', { level: 1 }), run: () => richEditor.chain().focus().toggleHeading({ level: 1 }).run() },
-        { id: 'h2', label: 'H2', titleKey: 'format.h2', active: richEditor.isActive('heading', { level: 2 }), run: () => richEditor.chain().focus().toggleHeading({ level: 2 }).run() },
-        { id: 'h3', label: 'H3', titleKey: 'format.h3', active: richEditor.isActive('heading', { level: 3 }), run: () => richEditor.chain().focus().toggleHeading({ level: 3 }).run() },
-        { id: 'ul', label: '•', titleKey: 'format.unorderedList', active: richEditor.isActive('bulletList'), run: () => richEditor.chain().focus().toggleBulletList().run() },
-        { id: 'ol', label: '1.', titleKey: 'format.orderedList', active: richEditor.isActive('orderedList'), run: () => richEditor.chain().focus().toggleOrderedList().run() },
-        { id: 'task', label: '☐', titleKey: 'format.taskList', active: richEditor.isActive('taskList'), run: () => richEditor.chain().focus().toggleTaskList().run() },
-        { id: 'quote', label: '❝', titleKey: 'format.blockquote', active: richEditor.isActive('blockquote'), run: () => richEditor.chain().focus().toggleBlockquote().run() },
-        { id: 'codeBlock', label: '</>', titleKey: 'format.codeBlock', active: richEditor.isActive('codeBlock'), run: () => richEditor.chain().focus().toggleCodeBlock().run() },
-        { id: 'table', label: '⊞', titleKey: 'format.table', active: richEditor.isActive('table'), run: () => richEditor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
-        { id: 'hr', label: '—', titleKey: 'format.hr', run: () => richEditor.chain().focus().setHorizontalRule().run() },
+        { id: 'bold', content: <span className="font-semibold">B</span>, titleKey: 'format.bold', shortcut: 'Mod+B', active: richEditor.isActive('bold'), group: 'inline', run: () => richEditor.chain().focus().toggleBold().run() },
+        { id: 'italic', content: <span className="italic font-serif text-[13px]">I</span>, titleKey: 'format.italic', shortcut: 'Mod+I', active: richEditor.isActive('italic'), group: 'inline', run: () => richEditor.chain().focus().toggleItalic().run() },
+        { id: 'strike', content: <span className="line-through">S</span>, titleKey: 'format.strikethrough', active: richEditor.isActive('strike'), group: 'inline', run: () => richEditor.chain().focus().toggleStrike().run() },
+        { id: 'code', content: <span className="font-mono text-[11px]">{'<>'}</span>, titleKey: 'format.inlineCode', active: richEditor.isActive('code'), group: 'inline', run: () => richEditor.chain().focus().toggleCode().run() },
+        { id: 'link', content: <LinkIcon size={13} />, titleKey: 'format.link', active: richEditor.isActive('link'), isLink: true, group: 'inline', run: () => {} },
+        { id: 'h1', content: <span className="text-[11px] font-medium">H1</span>, titleKey: 'format.h1', active: richEditor.isActive('heading', { level: 1 }), group: 'heading', run: () => richEditor.chain().focus().toggleHeading({ level: 1 }).run() },
+        { id: 'h2', content: <span className="text-[11px] font-medium">H2</span>, titleKey: 'format.h2', active: richEditor.isActive('heading', { level: 2 }), group: 'heading', run: () => richEditor.chain().focus().toggleHeading({ level: 2 }).run() },
+        { id: 'h3', content: <span className="text-[11px] font-medium">H3</span>, titleKey: 'format.h3', active: richEditor.isActive('heading', { level: 3 }), group: 'heading', run: () => richEditor.chain().focus().toggleHeading({ level: 3 }).run() },
+        { id: 'ul', content: <BulletListIcon size={13} />, titleKey: 'format.unorderedList', active: richEditor.isActive('bulletList'), group: 'block', run: () => richEditor.chain().focus().toggleBulletList().run() },
+        { id: 'ol', content: <OrderedListIcon size={13} />, titleKey: 'format.orderedList', active: richEditor.isActive('orderedList'), group: 'block', run: () => richEditor.chain().focus().toggleOrderedList().run() },
+        { id: 'task', content: <TaskListIcon size={13} />, titleKey: 'format.taskList', active: richEditor.isActive('taskList'), group: 'block', run: () => richEditor.chain().focus().toggleTaskList().run() },
+        { id: 'quote', content: <QuoteIcon size={13} />, titleKey: 'format.blockquote', active: richEditor.isActive('blockquote'), group: 'block', run: () => richEditor.chain().focus().toggleBlockquote().run() },
+        { id: 'codeBlock', content: <CodeIcon size={13} />, titleKey: 'format.codeBlock', active: richEditor.isActive('codeBlock'), group: 'block', run: () => richEditor.chain().focus().toggleCodeBlock().run() },
+        { id: 'table', content: <TableIcon size={13} />, titleKey: 'format.table', active: richEditor.isActive('table'), group: 'block', run: () => richEditor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+        { id: 'hr', content: <HrIcon size={13} />, titleKey: 'format.hr', group: 'block', run: () => richEditor.chain().focus().setHorizontalRule().run() },
       ]
     : view
       ? [
-          { id: 'bold', label: 'B', titleKey: 'format.bold', shortcut: 'Mod+B', run: () => wrapSelection(view, '**', '**') },
-          { id: 'italic', label: 'I', titleKey: 'format.italic', shortcut: 'Mod+I', run: () => wrapSelection(view, '*', '*') },
-          { id: 'code', label: '`', titleKey: 'format.inlineCode', run: () => wrapSelection(view, '`', '`') },
-          { id: 'link', label: '🔗', titleKey: 'format.link', isLink: true, run: () => {} },
-          { id: 'heading', label: '#', titleKey: 'format.heading', run: () => insertHeading(view) },
-          { id: 'ul', label: '•', titleKey: 'format.unorderedList', run: () => prefixLines(view, '- ') },
-          { id: 'ol', label: '1.', titleKey: 'format.orderedList', run: () => prefixLines(view, '1. ') },
-          { id: 'task', label: '☐', titleKey: 'format.taskList', run: () => prefixLines(view, '- [ ] ') },
-          { id: 'quote', label: '❝', titleKey: 'format.blockquote', run: () => prefixLines(view, '> ') },
+          { id: 'bold', content: <span className="font-semibold">B</span>, titleKey: 'format.bold', shortcut: 'Mod+B', group: 'inline', run: () => wrapSelection(view, '**', '**') },
+          { id: 'italic', content: <span className="italic font-serif text-[13px]">I</span>, titleKey: 'format.italic', shortcut: 'Mod+I', group: 'inline', run: () => wrapSelection(view, '*', '*') },
+          { id: 'code', content: <span className="font-mono text-[11px]">{'<>'}</span>, titleKey: 'format.inlineCode', group: 'inline', run: () => wrapSelection(view, '`', '`') },
+          { id: 'link', content: <LinkIcon size={13} />, titleKey: 'format.link', isLink: true, group: 'inline', run: () => {} },
+          { id: 'heading', content: <span className="text-[11px] font-medium">H</span>, titleKey: 'format.heading', group: 'heading', run: () => insertHeading(view) },
+          { id: 'ul', content: <BulletListIcon size={13} />, titleKey: 'format.unorderedList', group: 'block', run: () => prefixLines(view, '- ') },
+          { id: 'ol', content: <OrderedListIcon size={13} />, titleKey: 'format.orderedList', group: 'block', run: () => prefixLines(view, '1. ') },
+          { id: 'task', content: <TaskListIcon size={13} />, titleKey: 'format.taskList', group: 'block', run: () => prefixLines(view, '- [ ] ') },
+          { id: 'quote', content: <QuoteIcon size={13} />, titleKey: 'format.blockquote', group: 'block', run: () => prefixLines(view, '> ') },
           {
             id: 'hr',
-            label: '—',
+            content: <HrIcon size={13} />,
             titleKey: 'format.hr',
+            group: 'block',
             run: () => {
               const { from } = view.state.selection.main
               view.dispatch({ changes: { from, insert: '\n---\n' }, selection: { anchor: from + 5 } })
@@ -218,20 +232,20 @@ export function FormatToolbar({ view, richEditor, validateLink, top, bottom, lef
   return (
     <div
       ref={ref}
-      className="fixed z-[100] flex items-center gap-0.5 px-1.5 py-1 rounded-xl border transition-all duration-150"
+      className="fixed z-[100] flex items-center gap-0.5 p-1 rounded-[var(--radius-sheet)] border transition-all duration-150"
       style={{
         top: pos.top,
         left: pos.left,
         background: 'var(--bg-elevated)',
-        borderColor: 'var(--border)',
-        boxShadow: '0 12px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.1)',
-        transform: visible ? 'scale(1) translateY(0)' : 'scale(0.95) translateY(-4px)',
+        borderColor: 'var(--border-hairline)',
+        boxShadow: 'var(--shadow-float)',
+        transform: visible ? 'scale(1) translateY(0)' : 'scale(0.96) translateY(-3px)',
         opacity: visible ? 1 : 0,
         transformOrigin: pos.placedBelow ? 'top left' : 'bottom left',
       }}
     >
       {linkMode ? (
-        <div className="flex items-center gap-1 px-1 py-0.5">
+        <div className="flex items-center gap-1 px-0.5">
           <input
             ref={linkInputRef}
             type="url"
@@ -249,7 +263,7 @@ export function FormatToolbar({ view, richEditor, validateLink, top, bottom, lef
             }}
             placeholder={t('format.linkPlaceholder')}
             aria-label={t('format.linkAriaLabel')}
-            className="w-52 px-2 py-1 rounded-md text-xs outline-none border"
+            className="w-52 px-2 py-1 rounded-[var(--radius-micro)] text-xs outline-none border"
             style={{
               background: 'var(--bg-base)',
               color: 'var(--text-primary)',
@@ -261,53 +275,59 @@ export function FormatToolbar({ view, richEditor, validateLink, top, bottom, lef
             onClick={confirmLink}
             title={t('format.confirmLink')}
             aria-label={t('format.confirmLink')}
-            className="flex items-center justify-center w-6 h-6 rounded-md text-xs font-medium transition-colors"
+            className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors"
             style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
           >
-            ✓
+            <CheckIcon size={12} />
           </button>
           <button
             type="button"
             onClick={cancelLink}
             title={t('format.cancelLink')}
             aria-label={t('format.cancelLink')}
-            className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors hover:bg-[var(--bg-hover)]"
+            className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
             style={{ color: 'var(--text-secondary)' }}
           >
-            ✕
+            <CloseIcon size={10} />
           </button>
         </div>
       ) : (
-        buttons.map((btn) => {
+        buttons.map((btn, idx) => {
+          const prevGroup = idx > 0 ? buttons[idx - 1].group : btn.group
+          const showDivider = idx > 0 && btn.group !== prevGroup
           const btnTitle = btn.shortcut
             ? t(btn.titleKey, { shortcut: formatShortcut(btn.shortcut) })
             : t(btn.titleKey)
           return (
-            <button
-              key={btn.id}
-              type="button"
-              title={btnTitle}
-              aria-label={btnTitle}
-              aria-pressed={btn.active || undefined}
-              onMouseDown={(e) => {
-                e.preventDefault()
-                if (btn.isLink) {
-                  const existingHref = richEditor?.getAttributes('link')?.href
-                  setLinkUrl(typeof existingHref === 'string' && existingHref ? existingHref : 'https://')
-                  setLinkMode(true)
-                } else {
-                  btn.run()
-                  onClose()
-                }
-              }}
-              className="flex items-center justify-center min-w-7 h-7 px-1.5 rounded-md text-xs font-medium transition-colors duration-75 hover:bg-[var(--accent)] hover:text-[var(--accent-contrast)]"
-              style={{
-                background: btn.active ? 'var(--accent-muted)' : 'transparent',
-                color: btn.active ? 'var(--accent-ink)' : 'var(--text-secondary)',
-              }}
-            >
-              {btn.label}
-            </button>
+            <div key={btn.id} className="flex items-center">
+              {showDivider && (
+                <span className="w-px h-3.5 mx-1 shrink-0" style={{ background: 'var(--border-subtle)' }} />
+              )}
+              <button
+                type="button"
+                title={btnTitle}
+                aria-label={btnTitle}
+                aria-pressed={btn.active || undefined}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  if (btn.isLink) {
+                    const existingHref = richEditor?.getAttributes('link')?.href
+                    setLinkUrl(typeof existingHref === 'string' && existingHref ? existingHref : 'https://')
+                    setLinkMode(true)
+                  } else {
+                    btn.run()
+                    onClose()
+                  }
+                }}
+                className="flex items-center justify-center min-w-[26px] h-[26px] px-1.5 rounded-[var(--radius-micro)] text-xs font-medium transition-colors duration-75 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                style={{
+                  background: btn.active ? 'var(--accent-muted)' : 'transparent',
+                  color: btn.active ? 'var(--accent-ink)' : 'var(--text-secondary)',
+                }}
+              >
+                {btn.content}
+              </button>
+            </div>
           )
         })
       )}

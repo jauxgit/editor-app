@@ -2,6 +2,7 @@ import { openSearchPanel } from '@codemirror/search';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getActiveEditorView } from '../../lib/commands';
 import { getActiveEditorAdapter } from '../../lib/editorAdapter';
+import { editorThemes, getTheme } from '../../lib/editorThemes';
 import { formatShortcut, useT } from '../../lib/i18n';
 import {
   closeActiveTab,
@@ -12,7 +13,15 @@ import {
 } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { BrandMarkIcon, WindowControlIcon } from '../Common/Icons';
+import {
+  BrandMarkIcon,
+  CodeIcon,
+  SearchIcon,
+  SidebarToggleIcon,
+  Svg,
+  ViewModeIcon,
+  WindowControlIcon,
+} from '../Common/Icons';
 
 type MenuEntry =
   | { id: string; label: string; shortcut?: string; action: () => void; divider?: false }
@@ -27,7 +36,17 @@ interface MenuGroup {
 interface Props {
   onOpenPalette: () => void;
   onOpenPluginManager: () => void;
+  showFileTree: boolean;
+  onToggleFileTree: () => void;
+  hasActiveTab: boolean;
+  isMarkdown: boolean;
+  effectiveMode: 'wysiwyg' | 'source';
+  onSwitchViewMode: (mode: 'wysiwyg' | 'source') => void;
+  searchOpen: boolean;
+  onToggleSearchPanel: () => void;
 }
+
+const VIEW_MODES = ['wysiwyg', 'source'] as const;
 
 function flushActiveAdapter() {
   const ws = useWorkspaceStore.getState();
@@ -62,7 +81,18 @@ async function pasteClipboard() {
   }
 }
 
-export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
+export function TitleBar({
+  onOpenPalette,
+  onOpenPluginManager,
+  showFileTree,
+  onToggleFileTree,
+  hasActiveTab,
+  isMarkdown,
+  effectiveMode,
+  onSwitchViewMode,
+  searchOpen,
+  onToggleSearchPanel,
+}: Props) {
   const t = useT();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [animOpen, setAnimOpen] = useState<string | null>(null);
@@ -71,8 +101,10 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
 
   const setViewMode = useEditorStore((s) => s.setViewMode);
   const toggleViewMode = useEditorStore((s) => s.toggleViewMode);
-  const toggleFileTree = useEditorStore((s) => s.toggleFileTree);
+  const theme = useEditorStore((s) => s.theme);
   const cycleTheme = useEditorStore((s) => s.cycleTheme);
+  const themeDef = getTheme(theme) || editorThemes[0];
+
   const isElectron = !!window.electronAPI;
   const platform = window.electronAPI?.platform;
   const isMac = platform === 'darwin';
@@ -179,7 +211,7 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       id: 'view',
       label: t('menu.view'),
       items: [
-        { id: 'toggle-file-tree', label: t('menu.toggleFileTree'), action: toggleFileTree },
+        { id: 'toggle-file-tree', label: t('menu.toggleFileTree'), action: onToggleFileTree },
         { id: 'sep5', divider: true },
         {
           id: 'wysiwyg-mode',
@@ -251,34 +283,57 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
     },
   ];
 
+  const viewModeLabels: Record<'wysiwyg' | 'source', string> = {
+    wysiwyg: t('toolbar.wysiwyg'),
+    source: t('toolbar.source'),
+  };
+
   return (
     <div
       ref={menuRef}
-      className="flex items-center h-9 text-xs select-none shrink-0"
+      className="flex items-center h-10 text-xs select-none shrink-0"
       style={{
         background: 'var(--bg-app)',
         color: 'var(--text-secondary)',
         WebkitAppRegion: 'drag',
       }}
     >
-      {/* Brand mark —— 与主页一致的几何 mark（macOS 为红绿灯预留左侧安全区） */}
+      {/* Brand mark & sidebar toggle（macOS 为红绿灯预留左侧安全区） */}
       <div
-        className={`flex items-center gap-2 pr-1 shrink-0 ${isMac ? 'pl-[76px]' : 'pl-3'}`}
+        className={`flex items-center gap-2 pr-1.5 shrink-0 ${isMac ? 'pl-[76px]' : 'pl-2.5'}`}
         style={{ WebkitAppRegion: 'no-drag' }}
       >
-        <span className="relative shrink-0" style={{ width: 18, height: 18 }}>
-          <BrandMarkIcon />
-        </span>
-        <span
-          className="text-[13px] font-semibold tracking-tight"
-          style={{ color: 'var(--text-primary)' }}
+        <button
+          type="button"
+          aria-label={t('toolbar.toggleFileTree')}
+          title={t('toolbar.toggleFileTree')}
+          onClick={onToggleFileTree}
+          className="flex items-center justify-center w-7 h-7 rounded-[var(--radius-control)] transition-colors duration-150 shrink-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          style={{
+            color: showFileTree ? 'var(--text-primary)' : 'var(--text-secondary)',
+            background: showFileTree ? 'var(--bg-elevated)' : 'transparent',
+            border: showFileTree ? '1px solid var(--border-hairline)' : '1px solid transparent',
+            boxShadow: showFileTree ? 'var(--shadow-xs)' : 'none',
+          }}
         >
-          {t('brand.name')}
-        </span>
+          <SidebarToggleIcon open={showFileTree} />
+        </button>
+
+        <div className="flex items-center gap-1.5 pl-0.5 pr-1">
+          <span className="relative shrink-0 flex items-center" style={{ width: 17, height: 17 }}>
+            <BrandMarkIcon size={17} />
+          </span>
+          <span
+            className="text-[13px] font-medium tracking-tight"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            {t('brand.name')}
+          </span>
+        </div>
       </div>
 
       {/* Menu items */}
-      <div className="flex items-center h-full px-1 gap-0.5 shrink-0">
+      <div className="flex items-center h-full px-0.5 gap-0.5 shrink-0">
         {menuGroups.map((menu) => {
           const isOpen = openMenu === menu.id;
           const visible = animOpen === menu.id;
@@ -291,22 +346,22 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
                 onMouseEnter={() => {
                   if (openMenu) selectMenu(menu.id);
                 }}
-                className="titlebar-menu-trigger px-2.5 py-1 rounded-md transition-all duration-100 text-xs whitespace-nowrap"
+                className="titlebar-menu-trigger px-2 py-1 rounded-[var(--radius-control)] transition-colors duration-100 text-xs whitespace-nowrap"
               >
                 {menu.label}
               </button>
 
               {isOpen && (
                 <div
-                  className="absolute top-full left-0 z-50 w-56 py-1.5 rounded-xl border transition-all duration-150"
+                  className="absolute top-full left-0 mt-1 z-50 w-56 p-1 rounded-[var(--radius-sheet)] border transition-all duration-150"
                   style={{
                     background: 'var(--bg-elevated)',
-                    borderColor: 'var(--border)',
+                    borderColor: 'var(--border-hairline)',
                     color: 'var(--text-primary)',
                     minWidth: '220px',
-                    boxShadow: '0 12px 32px rgba(0,0,0,0.2), 0 2px 8px rgba(0,0,0,0.1)',
+                    boxShadow: 'var(--shadow-float)',
                     transformOrigin: 'top left',
-                    transform: visible ? 'translateY(0) scale(1)' : 'translateY(-6px) scale(0.96)',
+                    transform: visible ? 'translateY(0) scale(1)' : 'translateY(-4px) scale(0.97)',
                     opacity: visible ? 1 : 0,
                   }}
                 >
@@ -314,8 +369,8 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
                     item.divider ? (
                       <div
                         key={item.id}
-                        className="mx-2.5 my-1 border-t"
-                        style={{ borderColor: 'var(--border-light)' }}
+                        className="mx-1.5 my-1 border-t"
+                        style={{ borderColor: 'var(--border-subtle)' }}
                       />
                     ) : (
                       <button
@@ -325,11 +380,11 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
                           item.action();
                           selectMenu(null);
                         }}
-                        className="titlebar-dropdown-item w-full flex items-center justify-between px-3 py-1.5 mx-0 text-left text-xs rounded-md transition-colors duration-75"
+                        className="titlebar-dropdown-item w-full flex items-center justify-between px-2.5 py-1.5 text-left text-xs rounded-[var(--radius-micro)] transition-colors duration-75"
                       >
                         <span>{item.label}</span>
                         {item.shortcut && (
-                          <span data-sc style={{ fontSize: '11px', marginLeft: '24px' }}>
+                          <span data-sc className="font-mono text-[11px] ml-6">
                             {formatShortcut(item.shortcut)}
                           </span>
                         )}
@@ -346,6 +401,89 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
       {/* 空白拖拽区 —— 由系统原生响应拖拽与双击最大化/还原 */}
       <div className="flex-1 h-full min-w-4" />
 
+      {/* Right utilities: Mode segmented switcher + Search + Theme */}
+      <div
+        className={`flex items-center gap-1.5 shrink-0 ${isElectron && isWindows ? 'pr-2' : 'pr-2.5'}`}
+        style={{ WebkitAppRegion: 'no-drag' }}
+      >
+        {hasActiveTab && (
+          isMarkdown ? (
+            <div
+              className="flex items-center p-0.5 rounded-[var(--radius-control)] shrink-0"
+              style={{
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-base)',
+              }}
+              title={formatShortcut('Ctrl+/')}
+            >
+              {VIEW_MODES.map((mode) => {
+                const isActive = effectiveMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onSwitchViewMode(mode)}
+                    aria-pressed={isActive}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-[var(--radius-micro)] transition-all duration-150 whitespace-nowrap"
+                    style={{
+                      color: isActive ? 'var(--text-primary)' : 'var(--text-dim)',
+                      background: isActive ? 'var(--bg-elevated)' : 'transparent',
+                      boxShadow: isActive ? 'var(--shadow-xs)' : 'none',
+                      fontWeight: isActive ? 500 : 400,
+                    }}
+                  >
+                    <ViewModeIcon mode={mode} />
+                    <span className="max-sm:hidden">{viewModeLabels[mode]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] rounded-[var(--radius-control)] shrink-0"
+              style={{
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-elevated)',
+                color: 'var(--text-secondary)',
+                boxShadow: 'var(--shadow-xs)',
+              }}
+            >
+              <CodeIcon size={12} strokeWidth={1.4} />
+              <span>{t('toolbar.codeFileBadge')}</span>
+            </div>
+          )
+        )}
+
+        <button
+          type="button"
+          aria-label={t('search.title')}
+          title={t('search.title')}
+          onClick={onToggleSearchPanel}
+          className="flex items-center justify-center w-7 h-7 rounded-[var(--radius-control)] transition-all duration-150 shrink-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          style={{
+            color: searchOpen ? 'var(--accent)' : 'var(--text-secondary)',
+            background: searchOpen ? 'var(--bg-elevated)' : 'transparent',
+            border: searchOpen ? '1px solid var(--border-hairline)' : '1px solid transparent',
+            boxShadow: searchOpen ? 'var(--shadow-xs)' : 'none',
+          }}
+        >
+          <SearchIcon size={14} />
+        </button>
+
+        <button
+          type="button"
+          onClick={cycleTheme}
+          aria-label={t('toolbar.themeCycleTooltip', { name: t(`editorTheme.${themeDef.id}`) })}
+          title={t('toolbar.themeCycleTooltip', { name: t(`editorTheme.${themeDef.id}`) })}
+          className="flex items-center justify-center w-7 h-7 rounded-[var(--radius-control)] transition-colors duration-150 shrink-0 hover:bg-[var(--bg-hover)]"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <Svg size={14} stroke={themeDef.iconColor}>
+            <path d={themeDef.iconPath} />
+          </Svg>
+        </button>
+      </div>
+
       {/* Window control buttons — Electron frameless (Windows only) */}
       {isElectron && isWindows && (
         <div className="flex items-center h-full shrink-0" style={{ WebkitAppRegion: 'no-drag' }}>
@@ -356,7 +494,7 @@ export function TitleBar({ onOpenPalette, onOpenPluginManager }: Props) {
               title={ctrl.label}
               aria-label={ctrl.label}
               onClick={ctrl.onClick}
-              className={`titlebar-win-btn ${ctrl.extraClass} flex items-center justify-center w-[46px] h-full transition-colors`.trim()}
+              className={`titlebar-win-btn ${ctrl.extraClass} flex items-center justify-center w-[42px] h-full transition-colors`.trim()}
             >
               <WindowControlIcon kind={ctrl.kind} />
             </button>

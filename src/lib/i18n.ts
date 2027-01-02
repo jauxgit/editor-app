@@ -158,9 +158,9 @@ const messages: Record<Lang, Record<string, string>> = {
     // Command palette
     'cmdPalette.placeholder': 'Type a command...',
     'cmdPalette.noResults': 'No matching commands',
-    'cmdPalette.navigate': '↑↓ Navigate',
-    'cmdPalette.execute': '↵ Execute',
-    'cmdPalette.close': 'Esc Close',
+    'cmdPalette.navigate': 'Navigate',
+    'cmdPalette.execute': 'Execute',
+    'cmdPalette.close': 'Close',
 
     // Command labels
     'cmd.view.wysiwyg': 'View: Rich Text Mode',
@@ -200,6 +200,8 @@ const messages: Record<Lang, Record<string, string>> = {
     'theme.a11y-light': 'A11y Light',
 
     // Editor theme names
+    'editorTheme.studio-light': 'Crisp Studio',
+    'editorTheme.studio-dark': 'Studio Dark',
     'editorTheme.warm-light': 'Ember',
     'editorTheme.warm-dark': 'Ember Dark',
     'editorTheme.nord': 'Nordic',
@@ -410,9 +412,9 @@ const messages: Record<Lang, Record<string, string>> = {
 
     'cmdPalette.placeholder': '输入命令...',
     'cmdPalette.noResults': '无匹配命令',
-    'cmdPalette.navigate': '↑↓ 导航',
-    'cmdPalette.execute': '↵ 执行',
-    'cmdPalette.close': 'Esc 关闭',
+    'cmdPalette.navigate': '导航',
+    'cmdPalette.execute': '执行',
+    'cmdPalette.close': '关闭',
 
     'cmd.view.wysiwyg': '视图: 所见即所得模式',
     'cmd.view.source': '视图: 源码模式',
@@ -448,11 +450,13 @@ const messages: Record<Lang, Record<string, string>> = {
     'theme.a11y-light': 'A11y Light',
 
     // Editor theme names
-    'editorTheme.warm-light': '焦橙',
+    'editorTheme.studio-light': '清冽画室',
+    'editorTheme.studio-dark': '曜石暗室',
+    'editorTheme.warm-light': '暖曦焦橙',
     'editorTheme.warm-dark': '焦橙暗夜',
     'editorTheme.nord': '北欧冰蓝',
     'editorTheme.tokyo-night': '东京之夜',
-    'editorTheme.paper': '宣纸墨绿',
+    'editorTheme.paper': '素笺松烟',
     // Editor Fonts
     'editorFont.default': '默认 (Sora + JetBrains Mono)',
     'editorFont.grotesk': 'Space Grotesk + JetBrains Mono',

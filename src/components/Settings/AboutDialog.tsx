@@ -2,7 +2,8 @@ import { useCallback } from 'react';
 import { useT } from '../../lib/i18n';
 import { APP_VERSION, GITHUB_RELEASES, GITHUB_URL } from '../../lib/update';
 import { useUpdateStore } from '../../stores/updateStore';
-import { Modal } from '../Common/Modal';
+import { BrandMarkIcon } from '../Common/Icons';
+import { Modal, ModalCloseButton } from '../Common/Modal';
 
 interface Props {
   isOpen: boolean;
@@ -26,7 +27,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
   }, [checkForUpdates]);
 
   const primaryBtnClass =
-    'w-full py-2 rounded-lg text-sm font-medium transition-colors bg-[var(--accent)] hover:bg-[var(--accent-hover)]';
+    'w-full py-2 rounded-[var(--radius-control)] text-xs font-medium transition-colors bg-[var(--accent)] hover:bg-[var(--accent-hover)]';
 
   const renderUpdateButton = () => {
     const baseStyle = { color: 'var(--accent-contrast)' };
@@ -42,12 +43,12 @@ export function AboutDialog({ isOpen, onClose }: Props) {
         return (
           <button
             type="button"
-            className="w-full py-2 rounded-lg text-sm font-medium transition-colors bg-[var(--accent)] opacity-60"
+            className="w-full py-2 rounded-[var(--radius-control)] text-xs font-medium transition-colors bg-[var(--accent)] opacity-60"
             style={baseStyle}
             disabled
           >
             <span className="inline-flex items-center gap-2">
-              <svg className="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none">
+              <svg className="animate-spin" width="13" height="13" viewBox="0 0 24 24" fill="none">
                 <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity="0.3" />
                 <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
               </svg>
@@ -69,7 +70,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
             className={`${primaryBtnClass} inline-flex items-center justify-center gap-2`}
             style={baseStyle}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
@@ -80,13 +81,10 @@ export function AboutDialog({ isOpen, onClose }: Props) {
       case 'downloading':
         return (
           <div className="space-y-2">
-            <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
+            <div className="flex items-center text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
               <span className="flex-1">{t('about.downloading', { percent: progress })}</span>
-              <span className="text-xs" style={{ color: 'var(--text-dim)' }}>
-                {progress}%
-              </span>
             </div>
-            <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: 'var(--bg-hover)' }}>
+            <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-base)' }}>
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{ width: progress + '%', background: 'var(--accent)' }}
@@ -115,7 +113,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
               <button
                 type="button"
                 onClick={handleCheck}
-                className="flex-1 py-2 rounded-lg text-sm font-medium transition-colors bg-[var(--accent)] hover:bg-[var(--accent-hover)]"
+                className="flex-1 py-2 rounded-[var(--radius-control)] text-xs font-medium transition-colors bg-[var(--accent)] hover:bg-[var(--accent-hover)]"
                 style={baseStyle}
               >
                 {t('about.checkUpdate')}
@@ -124,8 +122,12 @@ export function AboutDialog({ isOpen, onClose }: Props) {
                 href={GITHUB_RELEASES}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 py-2 rounded-lg text-sm font-medium transition-colors text-center no-underline bg-[var(--bg-hover)] hover:bg-[var(--accent-muted)]"
-                style={{ color: 'var(--accent)' }}
+                className="flex-1 py-2 rounded-[var(--radius-control)] text-xs font-medium transition-colors text-center no-underline border hover:bg-[var(--bg-hover)]"
+                style={{
+                  background: 'var(--bg-base)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
               >
                 {t('about.download')}
               </a>
@@ -142,93 +144,83 @@ export function AboutDialog({ isOpen, onClose }: Props) {
       ariaLabelledBy="about-dialog-title"
       maxWidthClass="max-w-sm"
     >
-      {/* Header with logo */}
-      <div
-        className="flex flex-col items-center pt-8 pb-5 px-6"
-        style={{ background: 'var(--bg-surface)' }}
-      >
+      {/* Header with close */}
+      <div className="relative flex flex-col items-center pt-7 pb-5 px-6 border-b" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+        <div className="absolute top-3 right-3">
+          <ModalCloseButton onClick={onClose} ariaLabel={t('about.close')} />
+        </div>
         <div className="mb-3">
-          <svg width="56" height="56" viewBox="0 0 46 46" fill="none">
-            <rect x="7" y="5" width="32" height="36" rx="6" fill="var(--bg-elevated)" stroke="var(--border)" strokeWidth="1.5" />
-            <path d="M7 11a6 6 0 0 1 6-6h14L39 17v18a6 6 0 0 1-6 6H13a6 6 0 0 1-6-6V11z" fill="var(--bg-elevated)" stroke="var(--border)" strokeWidth="1.5" />
-            <path d="M27 5l12 12h-9a3 3 0 0 1-3-3V5z" fill="var(--accent)" />
-            <line x1="14" y1="24" x2="32" y2="24" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round" />
-            <line x1="14" y1="30" x2="27" y2="30" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
-          </svg>
+          <BrandMarkIcon size={44} />
         </div>
 
-        <h1 id="about-dialog-title" className="text-lg font-semibold tracking-tight">
+        <h1 id="about-dialog-title" className="text-[16px] font-semibold tracking-tight">
           MarkEdit · 码记
         </h1>
 
-        <span className="text-xs mt-0.5" style={{ color: 'var(--text-dim)' }}>
+        <span className="text-xs font-mono tabular-nums mt-0.5" style={{ color: 'var(--text-dim)' }}>
           v{APP_VERSION}
         </span>
       </div>
 
       {/* Body */}
       <div className="px-6 py-5 space-y-4">
-        <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+        <p className="text-[13px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
           {t('about.description')}
         </p>
 
-        <div className="border-t" style={{ borderColor: 'var(--border)' }} />
-
-        <div className="flex items-center gap-3">
-          <div
-            className="w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold shrink-0"
-            style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
-          >
-            J
-          </div>
-          <div>
-            <div className="text-sm font-medium">JAUX</div>
-            <div className="text-xs" style={{ color: 'var(--text-dim)' }}>
-              {t('about.author')}
+        <div className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center gap-2.5">
+            <div
+              className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium shrink-0 border"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              J
+            </div>
+            <div>
+              <div className="text-xs font-medium">JAUX</div>
+              <div className="text-[11px]" style={{ color: 'var(--text-dim)' }}>
+                {t('about.author')}
+              </div>
             </div>
           </div>
+
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-control)] text-xs border transition-colors hover:bg-[var(--bg-hover)]"
+            style={{
+              background: 'var(--bg-base)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" opacity="0.8">
+              <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
+            </svg>
+            <span>GitHub</span>
+          </a>
         </div>
 
-        <a
-          href={GITHUB_REPO_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm transition-colors bg-[var(--bg-hover)] hover:bg-[var(--accent-muted)]"
-          style={{ color: 'var(--accent)' }}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" opacity="0.8">
-            <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
-          </svg>
-          <span className="flex-1">GitHub</span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M6 3h7v7M13 3L4 12" />
-          </svg>
-        </a>
-
-        <div className="flex flex-wrap gap-1.5">
-          {['Electron', 'React 19', 'CodeMirror 6', 'Tailwind 4', 'TypeScript', 'Vite 8'].map(
-            (tech) => (
-              <span
-                key={tech}
-                className="px-2 py-0.5 rounded text-[11px]"
-                style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}
-              >
-                {tech}
-              </span>
-            ),
-          )}
+        <div className="pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          {renderUpdateButton()}
         </div>
-
-        <div className="border-t" style={{ borderColor: 'var(--border)' }} />
-        <div>{renderUpdateButton()}</div>
       </div>
 
       <div className="px-6 pb-5">
         <button
           type="button"
           onClick={onClose}
-          className={primaryBtnClass}
-          style={{ color: 'var(--accent-contrast)' }}
+          className="w-full py-2 rounded-[var(--radius-control)] text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+          style={{
+            background: 'var(--bg-base)',
+            borderColor: 'var(--border-hairline)',
+            color: 'var(--text-primary)',
+          }}
         >
           {t('about.close')}
         </button>
