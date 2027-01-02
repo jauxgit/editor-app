@@ -8,6 +8,7 @@ export function UpdateToast() {
   const latestVersion = useUpdateStore((s) => s.latestVersion)
   const progress = useUpdateStore((s) => s.progress)
   const assets = useUpdateStore((s) => s.assets)
+  const error = useUpdateStore((s) => s.error)
   const startDownload = useUpdateStore((s) => s.startDownload)
   const installAndRestart = useUpdateStore((s) => s.installAndRestart)
   const dismissPrompt = useUpdateStore((s) => s.dismissPrompt)
@@ -148,6 +149,15 @@ export function UpdateToast() {
                 <div className="mt-0.5 text-xs leading-4" style={{ color: 'var(--text-dim)' }}>
                   {t('toast.updateFailedDetail')}
                 </div>
+                {error && (
+                  <div
+                    className="mt-1 text-[11px] font-mono leading-4 break-words line-clamp-2"
+                    style={{ color: 'var(--text-dim)' }}
+                    title={error}
+                  >
+                    {error}
+                  </div>
+                )}
                 <div className="mt-2.5 flex gap-2">
                   <button
                     onClick={() =>

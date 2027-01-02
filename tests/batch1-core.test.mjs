@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { Writable } from 'node:stream';
 import { registerHooks } from 'node:module';
 
 // ===== 隔离环境：临时目录 + Electron / child_process 模拟 =====
@@ -312,18 +313,35 @@ class FakeIncomingMessage extends EventEmitter {
   }
 }
 
-class FakeClientRequest extends EventEmitter {
+// 贴近 Electron 42 真实 ClientRequest：继承 Writable({ autoDestroy: true })，
+// 无 body 的 GET 在 end() -> _final() 同步完成可写侧，因此会在 redirect/response 到达前
+// 立即触发 finish 与 close 事件；网络错误仍通过显式 emit('error', err) 派发。
+class FakeClientRequest extends Writable {
   constructor(options, script, call) {
-    super();
+    super({ autoDestroy: true });
     this.options = options;
     this.script = script;
     this.call = call;
     this.aborted = false;
+    this.closedBeforeResponse = false;
     this._hop = 0;
     this._inRedirectEvent = false;
     this._followRequested = false;
     this.followRedirectCalls = 0;
     this.followRedirectOutsideEventCalls = 0;
+    this.on('close', () => {
+      if (!this.call.response) this.closedBeforeResponse = true;
+    });
+  }
+
+  _write(_chunk, _encoding, callback) {
+    callback();
+  }
+
+  _final(callback) {
+    // 真实网络回调晚于 nextTick 的 Writable autoDestroy close 事件
+    setImmediate(() => this._advance());
+    callback();
   }
 
   followRedirect() {
@@ -339,10 +357,6 @@ class FakeClientRequest extends EventEmitter {
     if (this.aborted) return;
     this.aborted = true;
     queueMicrotask(() => this.emit('abort'));
-  }
-
-  end() {
-    queueMicrotask(() => this._advance());
   }
 
   _advance() {
@@ -1386,6 +1400,8 @@ test('download:start follows allowed multi-hop redirects, streams progress and r
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].options.redirect, 'manual');
+  // 复现 Electron 42 ClientRequest(Writable autoDestroy) 语义：end() 后 close 先于 response 触发，不得误判失败
+  assert.equal(calls[0].request.closedBeforeResponse, true);
   assert.deepEqual(calls[0].redirects, [hop1, hop2, hop3]);
   assert.equal(calls[0].followedRedirects, 3);
   assert.equal(calls[0].abortedRedirects, 0);
