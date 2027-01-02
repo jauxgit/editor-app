@@ -5,7 +5,7 @@
 export default {
   id: 'hello-world',
   name: 'Hello World',
-  version: '1.0.0',
+  version: '1.1.0',
   description: '在命令面板添加一条打招呼命令',
 
   /** 命令面板中的命令 */
@@ -23,10 +23,10 @@ export default {
       action: () => {
         const now = new Date()
         const time = now.toLocaleTimeString()
-        // 通过 window.markeditAPI 访问 CM6 编辑器
-        const view = window.markeditAPI?.getActiveEditorView?.()
-        if (view) {
-          view.dispatch(view.state.replaceSelection(`<!-- ${time} -->`))
+        // 双模式统一 API：所见即所得与源码均可插入
+        const editor = window.markeditAPI?.editor
+        if (editor) {
+          editor.insertText(`<!-- ${time} -->`)
         }
       },
     },

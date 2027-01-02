@@ -35,17 +35,22 @@ import {
   registerActiveEditorAdapter,
   unregisterActiveEditorAdapter,
   type ActiveEditorAdapter,
+  type EditorFormatActions,
   type LineEnding,
   type TocItem,
 } from '../../lib/editorAdapter';
 import { getFont } from '../../lib/editorFonts';
 import { applyHighlightTheme } from '../../lib/highlightThemes';
-import { useT } from '../../lib/i18n';
+import { isMacPlatform, useT } from '../../lib/i18n';
 import { normalizePath } from '../../lib/pathUtils';
+import {
+  runPluginKeybindings,
+  usePlugins,
+} from '../../lib/pluginRegistry';
+import { isSafeLinkHref } from '../../lib/urlSafety';
 import {
   extractTocFromTiptapDoc,
   findBlockIndexForSourceLine,
-  isSafeLinkHref,
   markdownToTiptapDoc,
   tiptapDocToMarkdown,
   toDisplayImageSrc,
@@ -54,8 +59,19 @@ import { saveActiveTab } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { CheckIcon, CloseIcon, CopyIcon } from '../Common/Icons';
+import { ContextMenu } from '../ContextMenu';
 import { FormatToolbar } from './FormatToolbar';
 import { useImageHandler } from './ImageDropHandler';
+
+interface InsertPromptState {
+  kind: 'link' | 'image';
+  docPath: string;
+  url: string;
+  left: number;
+  top: number;
+  from: number;
+  to: number;
+}
 
 const EDIT_DEBOUNCE_MS = 150;
 const COMMON_LANGUAGES = [
@@ -552,9 +568,12 @@ export function MarkdownRichEditor({
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
+  const insertPromptRef = useRef<HTMLDivElement>(null);
+  const insertPromptInputRef = useRef<HTMLInputElement>(null);
   const updateContent = useWorkspaceStore((s) => s.updateContent);
   const markDirty = useWorkspaceStore((s) => s.markDirty);
   const tab = useWorkspaceStore((s) => s.openTabs.find((item) => item.path === docPath));
+  const registry = usePlugins();
 
   const font = useEditorStore((s) => s.font);
   const fontSize = useEditorStore((s) => s.fontSize);
@@ -563,6 +582,8 @@ export function MarkdownRichEditor({
   const [tocItems, setTocItems] = useState<TocItem[]>([]);
   const [formatBar, setFormatBar] = useState<{ top: number; bottom: number; left: number } | null>(null);
   const [tableBar, setTableBar] = useState<{ top: number; left: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; docPath: string } | null>(null);
+  const [insertPrompt, setInsertPrompt] = useState<InsertPromptState | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -570,6 +591,9 @@ export function MarkdownRichEditor({
   const [findMatches, setFindMatches] = useState<TextMatch[]>([]);
   const [findActiveIdx, setFindActiveIdx] = useState(0);
   const [docRev, setDocRev] = useState(0);
+
+  const activeCtxMenu = ctxMenu?.docPath === docPath ? ctxMenu : null;
+  const activeInsertPrompt = insertPrompt?.docPath === docPath ? insertPrompt : null;
 
   const isSyncingExternalRef = useRef(false);
   const hasUserEditedRef = useRef(false);
@@ -777,6 +801,8 @@ export function MarkdownRichEditor({
   useEffect(() => {
     docPathRef.current = docPath;
     return () => {
+      setCtxMenu(null);
+      setInsertPrompt(null);
       flushPendingEdit(editor);
     };
   }, [docPath, editor, flushPendingEdit]);
@@ -941,6 +967,107 @@ export function MarkdownRichEditor({
     [docPath, editor],
   );
 
+  const openInsertPrompt = useCallback(
+    (kind: 'link' | 'image') => {
+      if (!editor) return;
+      const { from, to } = editor.state.selection;
+      const rect = containerRef.current?.getBoundingClientRect();
+      let left = (rect?.left ?? 0) + 24;
+      let top = (rect?.top ?? 0) + 24;
+      try {
+        const coords = editor.view.coordsAtPos(from);
+        left = coords.left;
+        top = coords.bottom + 6;
+      } catch {
+        // 坐标计算失败时退回容器左上角
+      }
+      setFormatBar(null);
+      setCtxMenu(null);
+      setInsertPrompt({
+        kind,
+        docPath,
+        url: kind === 'link' ? 'https://' : '',
+        left: Math.max(8, Math.min(left, window.innerWidth - 360)),
+        top: Math.max(8, Math.min(top, window.innerHeight - 64)),
+        from,
+        to,
+      });
+    },
+    [docPath, editor],
+  );
+
+  const confirmInsertPrompt = useCallback(() => {
+    if (!editor || !activeInsertPrompt) return;
+    const url = activeInsertPrompt.url.trim();
+    if (activeInsertPrompt.kind === 'link') {
+      if (!isSafeLinkHref(url)) return;
+      if (activeInsertPrompt.from !== activeInsertPrompt.to) {
+        editor
+          .chain()
+          .focus()
+          .setTextSelection({ from: activeInsertPrompt.from, to: activeInsertPrompt.to })
+          .setLink({ href: url })
+          .run();
+      } else {
+        editor
+          .chain()
+          .focus()
+          .setTextSelection(activeInsertPrompt.from)
+          .insertContent({
+            type: 'text',
+            text: url,
+            marks: [{ type: 'link', attrs: { href: url } }],
+          })
+          .run();
+      }
+    } else {
+      const src = toDisplayImageSrc(url, convertCtxRef.current);
+      if (!src) return;
+      const alt =
+        activeInsertPrompt.from !== activeInsertPrompt.to
+          ? editor.state.doc.textBetween(activeInsertPrompt.from, activeInsertPrompt.to, ' ')
+          : '';
+      editor
+        .chain()
+        .focus()
+        .setTextSelection({ from: activeInsertPrompt.from, to: activeInsertPrompt.to })
+        .setImage({ src, rawSrc: url, alt } as unknown as { src: string; alt?: string })
+        .run();
+    }
+    setInsertPrompt(null);
+  }, [editor, activeInsertPrompt]);
+
+  const insertPromptOpen = activeInsertPrompt !== null;
+  const insertPromptKind = activeInsertPrompt?.kind ?? null;
+
+  useEffect(() => {
+    if (!insertPromptOpen) return;
+    const raf = requestAnimationFrame(() => {
+      insertPromptInputRef.current?.focus();
+      insertPromptInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [insertPromptKind, insertPromptOpen]);
+
+  useEffect(() => {
+    if (!insertPromptOpen) return;
+    const handler = (e: MouseEvent) => {
+      const target = e.target;
+      if (
+        insertPromptRef.current &&
+        target instanceof Element &&
+        !insertPromptRef.current.contains(target)
+      ) {
+        setInsertPrompt(null);
+      }
+    };
+    const raf = requestAnimationFrame(() => document.addEventListener('mousedown', handler));
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('mousedown', handler);
+    };
+  }, [insertPromptOpen]);
+
   // 注册统一活动编辑器适配器
   useEffect(() => {
     if (!editor) return;
@@ -961,6 +1088,62 @@ export function MarkdownRichEditor({
         const { from, to } = editor.state.selection;
         editor.view.dispatch(editor.state.tr.insertText(text, from, to));
       },
+      format: {
+        setHeading: (level) => editor.chain().focus().toggleHeading({ level }).run(),
+        toggleBold: () => editor.chain().focus().toggleBold().run(),
+        toggleItalic: () => editor.chain().focus().toggleItalic().run(),
+        toggleStrike: () => editor.chain().focus().toggleStrike().run(),
+        toggleInlineCode: () => editor.chain().focus().toggleCode().run(),
+        insertCodeBlock: (language) => {
+          const lang = (language ?? '').trim();
+          return editor
+            .chain()
+            .focus()
+            .setCodeBlock({ language: lang })
+            .run();
+        },
+        insertLink: (url, text) => {
+          if (url === undefined) {
+            openInsertPrompt('link');
+            return true;
+          }
+          const href = url.trim();
+          if (!isSafeLinkHref(href)) return false;
+          const { from, to } = editor.state.selection;
+          if (from !== to && text === undefined) {
+            return editor.chain().focus().setLink({ href }).run();
+          }
+          const label = text || href;
+          return editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'text',
+              text: label,
+              marks: [{ type: 'link', attrs: { href } }],
+            })
+            .run();
+        },
+        insertImage: (url, alt) => {
+          if (url === undefined) {
+            openInsertPrompt('image');
+            return true;
+          }
+          const rawUrl = url.trim();
+          const src = toDisplayImageSrc(rawUrl, convertCtxRef.current);
+          if (!src) return false;
+          return editor
+            .chain()
+            .focus()
+            .setImage({ src, rawSrc: rawUrl, alt: alt ?? '' } as unknown as { src: string; alt?: string })
+            .run();
+        },
+        toggleBulletList: () => editor.chain().focus().toggleBulletList().run(),
+        toggleOrderedList: () => editor.chain().focus().toggleOrderedList().run(),
+        toggleTaskList: () => editor.chain().focus().toggleTaskList().run(),
+        toggleBlockquote: () => editor.chain().focus().toggleBlockquote().run(),
+        insertHorizontalRule: () => editor.chain().focus().setHorizontalRule().run(),
+      } satisfies EditorFormatActions,
       getSelectedText: () => {
         const { from, to } = editor.state.selection;
         return from === to ? '' : editor.state.doc.textBetween(from, to, '\n');
@@ -975,7 +1158,7 @@ export function MarkdownRichEditor({
 
     registerActiveEditorAdapter(adapter);
     return () => unregisterActiveEditorAdapter(adapter);
-  }, [docPath, editor, flushPendingEdit, scrollToHeading, scrollToLine]);
+  }, [docPath, editor, flushPendingEdit, openInsertPrompt, scrollToHeading, scrollToLine]);
 
   const scrollMatchIntoView = useCallback((target: Editor, match: TextMatch | undefined) => {
     if (!match) return;
@@ -1135,6 +1318,8 @@ export function MarkdownRichEditor({
     const onScroll = () => {
       setFormatBar(null);
       setTableBar(null);
+      setCtxMenu(null);
+      setInsertPrompt(null);
       if (raf) cancelAnimationFrame(raf);
       raf = requestAnimationFrame(updateActiveHeading);
     };
@@ -1146,6 +1331,41 @@ export function MarkdownRichEditor({
       rootEl.removeEventListener('scroll', onScroll);
     };
   }, [tocItems]);
+
+  // 编辑区右键菜单（全部由外置插件注册）
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea')) return;
+      const items = registry.getContextMenuItems();
+      if (items.length === 0) return;
+      e.preventDefault();
+      setFormatBar(null);
+      setInsertPrompt(null);
+      setCtxMenu({ x: e.clientX, y: e.clientY, docPath });
+    };
+    el.addEventListener('contextmenu', handler);
+    return () => el.removeEventListener('contextmenu', handler);
+  }, [docPath, registry]);
+
+  // 双模式插件快捷键（捕获阶段优先于编辑器内置快捷键）
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (runPluginKeybindings(e, registry.getKeybindings(), isMacPlatform())) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    el.addEventListener('keydown', handler, true);
+    return () => el.removeEventListener('keydown', handler, true);
+  }, [registry]);
 
   // 同步字体、字号与代码块高亮主题
   useInsertionEffect(() => {
@@ -1189,6 +1409,8 @@ export function MarkdownRichEditor({
       : findQuery
         ? t('find.noMatches')
         : '0 / 0';
+
+  const ctxItems = activeCtxMenu ? registry.getContextMenuItems() : [];
 
   // 双击末尾非段落块（表格/代码块/列表等）下方的空白画布时，按需追加空段落以便继续写作
   const handleContainerDoubleClick = useCallback(
@@ -1265,6 +1487,88 @@ export function MarkdownRichEditor({
             />
           )}
         </div>
+
+        {activeCtxMenu && ctxItems.length > 0 && (
+          <ContextMenu
+            x={activeCtxMenu.x}
+            y={activeCtxMenu.y}
+            items={ctxItems}
+            onClose={() => setCtxMenu(null)}
+          />
+        )}
+
+        {activeInsertPrompt && (
+          <div
+            ref={insertPromptRef}
+            className="fixed z-[110] flex items-center gap-1 px-1.5 py-1 rounded-xl border"
+            style={{
+              left: activeInsertPrompt.left,
+              top: activeInsertPrompt.top,
+              background: 'var(--bg-elevated)',
+              borderColor: 'var(--border)',
+              boxShadow: '0 12px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.1)',
+            }}
+          >
+            <input
+              ref={insertPromptInputRef}
+              type="text"
+              value={activeInsertPrompt.url}
+              onChange={(e) => setInsertPrompt((prev) => (prev ? { ...prev, url: e.target.value } : prev))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  confirmInsertPrompt();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setInsertPrompt(null);
+                  editor?.commands.focus();
+                }
+              }}
+              placeholder={
+                activeInsertPrompt.kind === 'link'
+                  ? t('insert.linkPlaceholder')
+                  : t('insert.imagePlaceholder')
+              }
+              aria-label={
+                activeInsertPrompt.kind === 'link'
+                  ? t('insert.linkAriaLabel')
+                  : t('insert.imageAriaLabel')
+              }
+              className="w-56 px-2 py-1 rounded-md text-xs outline-none border"
+              style={{
+                background: 'var(--bg-base)',
+                color: 'var(--text-primary)',
+                borderColor: 'var(--accent)',
+              }}
+            />
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={confirmInsertPrompt}
+              title={t('insert.confirm')}
+              aria-label={t('insert.confirm')}
+              className="flex items-center justify-center w-6 h-6 rounded-md text-xs font-medium transition-colors"
+              style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
+            >
+              ✓
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setInsertPrompt(null);
+                editor?.commands.focus();
+              }}
+              title={t('insert.cancel')}
+              aria-label={t('insert.cancel')}
+              className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors hover:bg-[var(--bg-hover)]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
         {findOpen && (
           <div className="wysiwyg-find-bar">

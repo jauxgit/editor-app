@@ -56,7 +56,7 @@ export default defineConfig({
               priority: 20,
               // 首屏与懒加载预览共享的轻量模块：显式归入 app-shared，避免被 markdown-engine
               // 依赖递归吸收后反过来把引擎 chunk 变成入口的静态依赖
-              test: /src[\\/](lib[\\/](commands|editorAdapter|editorFonts|editorThemes|i18n|pathUtils|pluginRegistry|highlightThemes|rehype-code-labels|rehype-toc)|stores[\\/]editorStore)\.ts$|node_modules[\\/](zustand|rehype-slug|github-slugger|hast-util-heading-rank|hast-util-to-string|unist-util-[^\\/]+)[\\/]/,
+              test: /src[\\/](lib[\\/](commands|editorAdapter|editorFonts|editorThemes|i18n|pathUtils|pluginApi|pluginRegistry|urlSafety|highlightThemes|rehype-code-labels|rehype-toc)|stores[\\/]editorStore)\.ts$|node_modules[\\/](zustand|rehype-slug|github-slugger|hast-util-heading-rank|hast-util-to-string|unist-util-[^\\/]+)[\\/]/,
             },
             {
               name: 'highlight-core',

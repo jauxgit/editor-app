@@ -18,16 +18,22 @@ import { warmEditorTheme, warmSyntaxHighlight } from '../../lib/cm6Theme';
 import { removeActiveEditorView, setActiveEditorView } from '../../lib/commands';
 import {
   applyLineEnding,
+  computeInlineWrap,
   detectLineEnding,
+  mapOffsetAfterPrefixToggle,
   normalizeToLf,
   registerActiveEditorAdapter,
+  toggleLinePrefixText,
   unregisterActiveEditorAdapter,
   type ActiveEditorAdapter,
+  type EditorFormatActions,
+  type HeadingLevel,
   type LineEnding,
 } from '../../lib/editorAdapter';
 import { getFont } from '../../lib/editorFonts';
 import { extractFenceLanguages } from '../../lib/markdown';
 import { PluginRegistry, usePlugins } from '../../lib/pluginRegistry';
+import { isSafeImageSrc, isSafeLinkHref } from '../../lib/urlSafety';
 import { saveActiveTab } from '../../lib/workspaceActions';
 import { imageInlinePlugin } from '../../plugins/builtin/imagePlugin';
 import { useEditorStore } from '../../stores/editorStore';
@@ -58,7 +64,166 @@ function buildPluginExtensions(docPath: string, registry: PluginRegistry): Exten
         codeLanguages: registry.getCodeParser(),
       }),
     ...registry.getAllExtensions(),
+    keymap.of(
+      registry.getKeybindings().map((binding) => ({
+        key: binding.key,
+        run: () => binding.run() !== false,
+      })),
+    ),
   ];
+}
+
+function wrapSelection(view: EditorView, before: string, after: string): boolean {
+  const { from, to } = view.state.selection.main;
+  const result = computeInlineWrap(view.state.doc.toString(), from, to, before, after);
+  view.dispatch({
+    changes: { from: result.replaceFrom, to: result.replaceTo, insert: result.insert },
+    selection: { anchor: result.selectionAnchor, head: result.selectionHead },
+  });
+  view.focus();
+  return true;
+}
+
+function setLineHeading(view: EditorView, level: HeadingLevel): boolean {
+  const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.from);
+  const match = /^(#{1,6})[ \t]+/.exec(line.text);
+  const oldLength = match ? match[0].length : 0;
+  const oldLevel = match ? match[1].length : 0;
+  const prefix = oldLevel === level ? '' : `${'#'.repeat(level)} `;
+  const mapOffset = (offset: number) => {
+    const relative = Math.max(0, offset - line.from - oldLength);
+    return line.from + prefix.length + relative;
+  };
+  view.dispatch({
+    changes: { from: line.from, to: line.from + oldLength, insert: prefix },
+    selection: { anchor: mapOffset(sel.from), head: mapOffset(sel.to) },
+  });
+  view.focus();
+  return true;
+}
+
+function insertFencedCodeBlock(view: EditorView, language?: string): boolean {
+  const { from, to } = view.state.selection.main;
+  const line = view.state.doc.lineAt(from);
+  const leading = from > line.from && line.text.trim().length > 0 ? '\n' : '';
+  const lang = (language ?? '').replace(/[\r\n`]/g, '').trim();
+  const selected = view.state.sliceDoc(from, to);
+  const block = `${leading}\`\`\`${lang}\n${selected}\n\`\`\`\n`;
+  const contentStart = from + leading.length + 3 + lang.length + 1;
+  view.dispatch({
+    changes: { from, to, insert: block },
+    selection: selected
+      ? { anchor: contentStart, head: contentStart + selected.length }
+      : { anchor: contentStart },
+  });
+  view.focus();
+  return true;
+}
+
+function insertMarkdownLink(view: EditorView, rawUrl?: string, text?: string): boolean {
+  const { from, to } = view.state.selection.main;
+  const selected = view.state.sliceDoc(from, to);
+  const label = text ?? selected;
+  if (rawUrl !== undefined) {
+    const url = rawUrl.trim();
+    if (!isSafeLinkHref(url)) return false;
+    const insert = `[${label}](${url})`;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+    });
+    view.focus();
+    return true;
+  }
+  const insert = `[${label}](url)`;
+  const placeholderStart = from + 1 + label.length + 2;
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: placeholderStart, head: placeholderStart + 3 },
+  });
+  view.focus();
+  return true;
+}
+
+function insertMarkdownImage(view: EditorView, rawUrl?: string, alt?: string): boolean {
+  const { from, to } = view.state.selection.main;
+  const selected = view.state.sliceDoc(from, to);
+  const label = alt ?? selected;
+  if (rawUrl !== undefined) {
+    const url = rawUrl.trim();
+    if (!isSafeImageSrc(url)) return false;
+    const insert = `![${label}](${url})`;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+    });
+    view.focus();
+    return true;
+  }
+  const insert = `![${label}](url)`;
+  const placeholderStart = from + 2 + label.length + 2;
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: placeholderStart, head: placeholderStart + 3 },
+  });
+  view.focus();
+  return true;
+}
+
+function toggleLinePrefix(
+  view: EditorView,
+  prefix: string,
+  matcher: RegExp,
+): boolean {
+  const sel = view.state.selection.main;
+  const doc = view.state.doc;
+  const startLine = doc.lineAt(sel.from);
+  const endLineNumber =
+    sel.to > sel.from && doc.lineAt(sel.to).from === sel.to
+      ? doc.lineAt(sel.to).number - 1
+      : doc.lineAt(sel.to).number;
+  const endLine = doc.line(Math.max(startLine.number, endLineNumber));
+  const blockFrom = startLine.from;
+  const blockTo = endLine.to;
+  const oldLines: { from: number; to: number }[] = [];
+  const edits: { removedLength: number; insertedLength: number }[] = [];
+  const nextLines: string[] = [];
+  for (let lineNo = startLine.number; lineNo <= endLine.number; lineNo++) {
+    const line = doc.line(lineNo);
+    const toggled = toggleLinePrefixText(line.text, prefix, matcher);
+    oldLines.push({ from: line.from, to: line.to });
+    edits.push({
+      removedLength: toggled.removedLength,
+      insertedLength: toggled.insertedLength,
+    });
+    nextLines.push(toggled.text);
+  }
+  const cumulativeShifts: number[] = [];
+  let cumulative = 0;
+  for (const edit of edits) {
+    cumulativeShifts.push(cumulative);
+    cumulative += edit.insertedLength - edit.removedLength;
+  }
+  const mapPos = (pos: number): number => {
+    let idx = 0;
+    while (idx < oldLines.length - 1 && pos > oldLines[idx].to) idx++;
+    const oldLine = oldLines[idx];
+    const edit = edits[idx];
+    const offsetInLine = Math.min(pos, oldLine.to) - oldLine.from;
+    return (
+      oldLine.from +
+      cumulativeShifts[idx] +
+      mapOffsetAfterPrefixToggle(offsetInLine, edit.removedLength, edit.insertedLength)
+    );
+  };
+  const nextText = nextLines.join('\n');
+  view.dispatch({
+    changes: { from: blockFrom, to: blockTo, insert: nextText },
+    selection: { anchor: mapPos(sel.from), head: mapPos(sel.to) },
+  });
+  view.focus();
+  return true;
 }
 
 interface Props {
@@ -289,6 +454,30 @@ export function EditorWrapper({ docPath, onScrollChange, scrollToRatioRef }: Pro
         view.dispatch(view.state.replaceSelection(text));
         view.focus();
       },
+      format: {
+        setHeading: (level) => setLineHeading(view, level),
+        toggleBold: () => wrapSelection(view, '**', '**'),
+        toggleItalic: () => wrapSelection(view, '*', '*'),
+        toggleStrike: () => wrapSelection(view, '~~', '~~'),
+        toggleInlineCode: () => wrapSelection(view, '`', '`'),
+        insertCodeBlock: (language) => insertFencedCodeBlock(view, language),
+        insertLink: (url, text) => insertMarkdownLink(view, url, text),
+        insertImage: (url, alt) => insertMarkdownImage(view, url, alt),
+        toggleBulletList: () => toggleLinePrefix(view, '- ', /^- /),
+        toggleOrderedList: () => toggleLinePrefix(view, '1. ', /^\d+\.\s/),
+        toggleTaskList: () => toggleLinePrefix(view, '- [ ] ', /^- \[[ xX]\] /),
+        toggleBlockquote: () => toggleLinePrefix(view, '> ', /^> /),
+        insertHorizontalRule: () => {
+          const { from, to } = view.state.selection.main;
+          const insert = '\n---\n';
+          view.dispatch({
+            changes: { from, to, insert },
+            selection: { anchor: from + insert.length },
+          });
+          view.focus();
+          return true;
+        },
+      } satisfies EditorFormatActions,
       getSelectedText: () => {
         const { from, to } = view.state.selection.main;
         return view.state.sliceDoc(from, to);
