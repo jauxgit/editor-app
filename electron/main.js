@@ -1753,9 +1753,9 @@ const ALLOWED_RELEASE_CDN_HOSTS = new Set([
   'release-assets.githubusercontent.com',
   'github-releases.githubusercontent.com',
 ]);
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_DOWNLOAD_REDIRECTS = 5;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 60 * 1000;
 // 本次运行中由 download:start 成功写盘的安装包路径
 const trustedInstallers = new Set();
 
@@ -1790,40 +1790,17 @@ function isAllowedReleaseRedirectUrl(rawUrl) {
   return ALLOWED_RELEASE_CDN_HOSTS.has(host);
 }
 
-// 手动逐跳跟随重定向，每一跳都校验来源，避免被白名单域名重定向到任意主机
-async function fetchAllowedRelease(initialUrl) {
-  let currentUrl = initialUrl;
-  for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop++) {
-    const response = await net.fetch(currentUrl, { redirect: 'manual' });
-    if (REDIRECT_STATUSES.has(response.status)) {
-      try {
-        await response.body?.cancel?.();
-      } catch {
-        /* ignore */
-      }
-      if (hop === MAX_DOWNLOAD_REDIRECTS) {
-        return { response: null, error: 'too_many_redirects' };
-      }
-      const location = response.headers.get('location');
-      if (!location) return { response: null, error: 'invalid_redirect' };
-      let nextUrl;
-      try {
-        nextUrl = new URL(location, currentUrl).toString();
-      } catch {
-        return { response: null, error: 'invalid_redirect' };
-      }
-      if (!isAllowedReleaseRedirectUrl(nextUrl)) {
-        return { response: null, error: 'untrusted_redirect' };
-      }
-      currentUrl = nextUrl;
-      continue;
-    }
-    if (response.url && !isAllowedReleaseRedirectUrl(response.url)) {
-      return { response: null, error: 'untrusted_redirect' };
-    }
-    return { response, error: null };
-  }
-  return { response: null, error: 'too_many_redirects' };
+function readHeaderValue(headers, name) {
+  if (!headers) return undefined;
+  const value = headers[name] ?? headers[name.toLowerCase()];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function parseContentLength(headers) {
+  const raw = readHeaderValue(headers, 'content-length');
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const total = Number.parseInt(String(raw), 10);
+  return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
 function writeStreamChunk(stream, chunk) {
@@ -1837,8 +1814,39 @@ function writeStreamChunk(stream, chunk) {
 
 function endWriteStream(stream) {
   return new Promise((resolvePromise, rejectPromise) => {
-    stream.once('error', rejectPromise);
-    stream.end(() => resolvePromise());
+    if (!stream) {
+      resolvePromise();
+      return;
+    }
+    let finished = false;
+    let closed = Boolean(stream.closed);
+    const cleanup = () => {
+      stream.off('error', onError);
+      stream.off('finish', onFinish);
+      stream.off('close', onClose);
+    };
+    const checkDone = () => {
+      if (finished && closed) {
+        cleanup();
+        resolvePromise();
+      }
+    };
+    const onError = (err) => {
+      cleanup();
+      rejectPromise(err);
+    };
+    const onFinish = () => {
+      finished = true;
+      checkDone();
+    };
+    const onClose = () => {
+      closed = true;
+      checkDone();
+    };
+    stream.once('error', onError);
+    stream.once('finish', onFinish);
+    if (!closed) stream.once('close', onClose);
+    stream.end();
   });
 }
 
@@ -1847,6 +1855,230 @@ function destroyWriteStream(stream) {
     if (!stream || stream.destroyed) return resolvePromise();
     stream.once('close', () => resolvePromise());
     stream.destroy();
+  });
+}
+
+// 走 Chromium 原生网络栈（自动继承系统代理），redirect: 'manual' 下逐跳同步校验并跟随。
+// Electron 要求 followRedirect() 必须在 redirect 事件内同步调用，否则重定向会被取消。
+function downloadAllowedRelease(initialUrl, { partPath, filePath, sendProgress }) {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    let request = null;
+    let response = null;
+    let stream = null;
+    let writeChain = Promise.resolve();
+    let downloaded = 0;
+    let total = 0;
+    let redirectCount = 0;
+    let currentUrl = initialUrl;
+    let responseEnded = false;
+    let idleTimer = null;
+
+    const clearIdleTimer = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+
+    const armIdleTimer = () => {
+      clearIdleTimer();
+      idleTimer = setTimeout(() => fail('download_timeout'), DOWNLOAD_IDLE_TIMEOUT_MS);
+      idleTimer.unref?.();
+    };
+
+    const cleanupPart = async () => {
+      clearIdleTimer();
+      await destroyWriteStream(stream);
+      stream = null;
+      try {
+        await unlink(partPath);
+      } catch {
+        /* 清理失败忽略 */
+      }
+    };
+
+    const fail = (reason, err) => {
+      if (settled) return;
+      settled = true;
+      if (err) {
+        console.error('[main] download:start failed:', reason, err);
+      } else {
+        console.error('[main] download:start failed:', reason);
+      }
+      try {
+        request?.abort?.();
+      } catch {
+        /* ignore */
+      }
+      try {
+        response?.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      cleanupPart().then(() => resolvePromise({ success: false, reason }));
+    };
+
+    const succeed = async () => {
+      if (settled) return;
+      await writeChain;
+      if (settled) return;
+      try {
+        await endWriteStream(stream);
+        stream = null;
+        // 完整写入后原子替换目标文件（不预先删除旧文件）
+        await rename(partPath, filePath);
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err), err);
+        return;
+      }
+      if (settled) return;
+      settled = true;
+      clearIdleTimer();
+      const realFilePath = resolveRealTargetPath(filePath);
+      if (realFilePath) trustedInstallers.add(realFilePath);
+      sendProgress({
+        done: true,
+        filePath,
+        received: downloaded,
+        total: downloaded,
+        percent: 100,
+      });
+      resolvePromise({ success: true, filePath });
+    };
+
+    request = net.request({ url: initialUrl, redirect: 'manual' });
+
+    request.on('redirect', (_statusCode, _method, redirectUrl) => {
+      if (settled) return;
+      armIdleTimer();
+      if (typeof redirectUrl !== 'string' || redirectUrl.trim() === '') {
+        fail('invalid_redirect');
+        return;
+      }
+      if (redirectCount >= MAX_DOWNLOAD_REDIRECTS) {
+        fail('too_many_redirects');
+        return;
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(redirectUrl, currentUrl).toString();
+      } catch {
+        fail('invalid_redirect');
+        return;
+      }
+      if (!isAllowedReleaseRedirectUrl(nextUrl)) {
+        fail('untrusted_redirect');
+        return;
+      }
+      redirectCount += 1;
+      currentUrl = nextUrl;
+      request.followRedirect();
+    });
+
+    request.on('response', (incoming) => {
+      if (settled) {
+        try {
+          incoming.destroy?.();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      response = incoming;
+
+      const status = Number(incoming.statusCode) || 0;
+      if (status < 200 || status >= 300) {
+        fail(`HTTP ${status}`);
+        return;
+      }
+
+      total = parseContentLength(incoming.headers);
+      if (total > MAX_DOWNLOAD_BYTES) {
+        fail('file_too_large');
+        return;
+      }
+
+      try {
+        stream = createWriteStream(partPath, { flags: 'wx' });
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err), err);
+        return;
+      }
+      stream.on('error', (err) => {
+        fail(err instanceof Error ? err.message : String(err), err);
+      });
+
+      armIdleTimer();
+
+      // Electron IncomingMessage 契约要求 end 必须在 data 之前注册
+      incoming.on('end', () => {
+        responseEnded = true;
+        clearIdleTimer();
+        const hasContentEncoding = Boolean(readHeaderValue(incoming.headers, 'content-encoding'));
+        if (!hasContentEncoding && total > 0 && downloaded !== total) {
+          fail('download_incomplete');
+          return;
+        }
+        void succeed();
+      });
+
+      incoming.on('aborted', () => {
+        fail('download_aborted');
+      });
+
+      incoming.on('error', (err) => {
+        fail(err instanceof Error ? err.message : String(err), err);
+      });
+
+      incoming.on('close', () => {
+        if (!responseEnded) fail('download_incomplete');
+      });
+
+      incoming.on('data', (chunk) => {
+        if (settled) return;
+        armIdleTimer();
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        downloaded += buf.length;
+        if (downloaded > MAX_DOWNLOAD_BYTES) {
+          fail('file_too_large');
+          return;
+        }
+        // 写盘期间暂停响应流，避免磁盘慢时把整包缓冲进内存
+        if (typeof incoming.pause === 'function') incoming.pause();
+        // 串行写入，保证分片顺序并避免并发 write 交错
+        writeChain = writeChain
+          .then(() => writeStreamChunk(stream, buf))
+          .then(() => {
+            if (!settled && typeof incoming.resume === 'function') incoming.resume();
+          })
+          .catch((err) => {
+            fail(err instanceof Error ? err.message : String(err), err);
+          });
+        if (total > 0) {
+          sendProgress({
+            received: downloaded,
+            total,
+            percent: Math.min(100, Math.round((downloaded / total) * 100)),
+          });
+        }
+      });
+    });
+
+    request.on('error', (err) => {
+      fail(err instanceof Error ? err.message : String(err), err);
+    });
+
+    request.on('abort', () => {
+      fail('download_aborted');
+    });
+
+    request.on('close', () => {
+      if (!settled && !response) fail('download_failed');
+    });
+
+    armIdleTimer();
+    request.end();
   });
 }
 
@@ -1875,76 +2107,7 @@ ipcMain.handle('download:start', async (event, payload) => {
     if (!win.isDestroyed()) win.webContents.send('download:progress', data);
   };
 
-  let stream = null;
-  try {
-    const { response, error } = await fetchAllowedRelease(url);
-    if (error || !response) {
-      return { success: false, reason: error || 'download_failed' };
-    }
-    if (!response.ok || !response.body) {
-      return { success: false, reason: `HTTP ${response.status}` };
-    }
-
-    const total = parseInt(response.headers.get('content-length') || '0', 10);
-    if (Number.isFinite(total) && total > MAX_DOWNLOAD_BYTES) {
-      return { success: false, reason: 'file_too_large' };
-    }
-
-    stream = createWriteStream(partPath, { flags: 'wx' });
-    stream.on('error', (err) => {
-      console.error('[main] download stream error', err);
-    });
-
-    let downloaded = 0;
-
-    const reader = response.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      downloaded += value.length;
-      if (downloaded > MAX_DOWNLOAD_BYTES) {
-        await reader.cancel().catch(() => {});
-        throw new Error('file_too_large');
-      }
-      await writeStreamChunk(stream, value);
-      if (total > 0) {
-        sendProgress({
-          received: downloaded,
-          total,
-          percent: Math.round((downloaded / total) * 100),
-        });
-      }
-    }
-
-    await endWriteStream(stream);
-    stream = null;
-    // 完整写入后原子替换目标文件（不预先删除旧文件）
-    await rename(partPath, filePath);
-    const realFilePath = resolveRealTargetPath(filePath);
-    if (realFilePath) trustedInstallers.add(realFilePath);
-
-    sendProgress({
-      done: true,
-      filePath,
-      received: downloaded,
-      total: downloaded,
-      percent: 100,
-    });
-
-    return { success: true, filePath };
-  } catch (err) {
-    await destroyWriteStream(stream);
-    try {
-      await unlink(partPath);
-    } catch {
-      /* 清理失败忽略 */
-    }
-    return {
-      success: false,
-      reason: err instanceof Error ? err.message : String(err),
-    };
-  }
+  return downloadAllowedRelease(url, { partPath, filePath, sendProgress });
 });
 
 // 主进程发起的未保存确认：向发起窗口发 app:beforeUpdateInstall，等待 window:confirmUpdateInstall 回复。

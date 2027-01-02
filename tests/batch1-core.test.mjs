@@ -26,8 +26,8 @@ const windowsState = { list: [], focused: null, fromWebContents: null };
 let messageBoxResponse = 0;
 let openDialogResult = { canceled: true, filePaths: [] };
 let saveDialogResult = { canceled: true };
-let netFetchImpl = async () => {
-  throw new Error('net.fetch not mocked');
+let netRequestImpl = () => {
+  throw new Error('net.request not mocked');
 };
 let spawnImpl = () => {
   throw new Error('spawn not mocked');
@@ -85,7 +85,7 @@ globalThis.__electronTestMock = {
       resize: () => ({ toPNG: () => Buffer.alloc(0) }),
     }),
   },
-  net: { fetch: (...args) => netFetchImpl(...args) },
+  net: { request: (options) => netRequestImpl(options) },
   protocol: { registerSchemesAsPrivileged() {}, handle() {} },
   shell: {
     openExternal() {},
@@ -97,7 +97,6 @@ globalThis.__electronTestMock = {
   webUtils: { getPathForFile: () => '' },
 };
 
-globalThis.__testNetFetch = (...args) => netFetchImpl(...args);
 globalThis.__testSpawn = (...args) => spawnImpl(...args);
 
 registerHooks({
@@ -163,10 +162,15 @@ const trustedEvent = (url = 'markedit://app/index.html') => ({
 });
 const untrustedEvent = () => trustedEvent('https://evil.example/');
 
-function makeFakeWindow() {
+function makeFakeWindow(progressEvents = null) {
   return {
     isDestroyed: () => false,
-    webContents: { isDestroyed: () => false, send() {} },
+    webContents: {
+      isDestroyed: () => false,
+      send(channel, data) {
+        if (progressEvents && channel === 'download:progress') progressEvents.push(data);
+      },
+    },
     once() {},
   };
 }
@@ -197,8 +201,8 @@ function resetState() {
   windowsState.fromWebContents = null;
   openDialogResult = { canceled: true, filePaths: [] };
   saveDialogResult = { canceled: true };
-  netFetchImpl = async () => {
-    throw new Error('net.fetch not mocked');
+  netRequestImpl = () => {
+    throw new Error('net.request not mocked');
   };
   spawnImpl = () => {
     throw new Error('spawn not mocked');
@@ -220,43 +224,215 @@ async function trustFolder(folderPath) {
   assert.equal(result?.path, folderPath);
 }
 
-function makeBody(chunks, delayMs = 0) {
-  let index = 0;
-  return {
-    getReader: () => ({
-      read: async () => {
-        if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
-        if (index >= chunks.length) return { done: true };
-        return { done: false, value: chunks[index++] };
-      },
-      cancel: async () => {},
-    }),
-  };
+// 贴近 Electron net.request 的 ClientRequest / IncomingMessage 行为：
+// - redirect: 'manual' 时收到 redirect 事件后，必须在事件回调内同步调用 followRedirect()，
+//   否则 Electron 会取消本次重定向；这里用 canceledRedirects 记录并触发 abort 模拟该语义。
+class FakeIncomingMessage extends EventEmitter {
+  constructor(cfg) {
+    super();
+    this.statusCode = cfg.status ?? 200;
+    this.headers = cfg.headers ?? {};
+    this.destroyed = false;
+    this._paused = false;
+    this._resumeWaiters = [];
+    this._cfg = cfg;
+    this.listenerOrder = [];
+  }
+
+  on(event, listener) {
+    this.listenerOrder.push(event);
+    return super.on(event, listener);
+  }
+
+  pause() {
+    this._paused = true;
+  }
+
+  resume() {
+    this._paused = false;
+    for (const resolve of this._resumeWaiters.splice(0)) resolve();
+  }
+
+  async _waitIfPaused() {
+    while (this._paused && !this.destroyed) {
+      await new Promise((resolve) => this._resumeWaiters.push(resolve));
+    }
+  }
+
+  destroy() {
+    if (this.destroyed) return this;
+    this.destroyed = true;
+    for (const resolve of this._resumeWaiters.splice(0)) resolve();
+    queueMicrotask(() => this.emit('close'));
+    return this;
+  }
+
+  start() {
+    queueMicrotask(() => {
+      void this._run();
+    });
+  }
+
+  async _run() {
+    const cfg = this._cfg;
+    const chunks = cfg.chunks ?? [];
+    const delayMs = cfg.delayMs ?? 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (this.destroyed) return;
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (this.destroyed) return;
+      if (cfg.abortAfterChunks === i) {
+        this.emit('aborted');
+        this.emit('close');
+        return;
+      }
+      if (cfg.errorAfterChunks === i) {
+        this.emit('error', cfg.error ?? new Error('stream failed'));
+        return;
+      }
+      this.emit('data', chunks[i]);
+      await this._waitIfPaused();
+    }
+    if (this.destroyed) return;
+    if (cfg.abortAtEnd) {
+      this.emit('aborted');
+      this.emit('close');
+      return;
+    }
+    if (cfg.error) {
+      this.emit('error', cfg.error);
+      return;
+    }
+    if (cfg.closeWithoutEnd) {
+      this.emit('close');
+      return;
+    }
+    this.emit('end');
+    this.emit('close');
+  }
 }
 
-function makeOkResponse(payload, { url = '', delayMs = 0 } = {}) {
-  const bytes = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
-  return {
-    ok: true,
-    status: 200,
-    url,
-    headers: {
-      get: (name) =>
-        name.toLowerCase() === 'content-length' ? String(bytes.length) : null,
-    },
-    body: makeBody([bytes], delayMs),
-  };
+class FakeClientRequest extends EventEmitter {
+  constructor(options, script, call) {
+    super();
+    this.options = options;
+    this.script = script;
+    this.call = call;
+    this.aborted = false;
+    this._hop = 0;
+    this._inRedirectEvent = false;
+    this._followRequested = false;
+    this.followRedirectCalls = 0;
+    this.followRedirectOutsideEventCalls = 0;
+  }
+
+  followRedirect() {
+    if (!this._inRedirectEvent) {
+      this.followRedirectOutsideEventCalls += 1;
+      return;
+    }
+    this.followRedirectCalls += 1;
+    this._followRequested = true;
+  }
+
+  abort() {
+    if (this.aborted) return;
+    this.aborted = true;
+    queueMicrotask(() => this.emit('abort'));
+  }
+
+  end() {
+    queueMicrotask(() => this._advance());
+  }
+
+  _advance() {
+    if (this.aborted) return;
+    const step = (this.script.steps ?? [])[this._hop];
+    if (!step) {
+      this.emit('error', new Error('unexpected end of net.request script'));
+      return;
+    }
+    if (step.requestError) {
+      this.emit('error', step.requestError);
+      return;
+    }
+    if (step.redirect) {
+      this._emitRedirect(step.redirect);
+      return;
+    }
+    if (step.response) {
+      const incoming = new FakeIncomingMessage(step.response);
+      this.call.response = incoming;
+      this.emit('response', incoming);
+      if (this.aborted) incoming.destroy();
+      else incoming.start();
+      return;
+    }
+    this.emit('error', new Error('invalid net.request script step'));
+  }
+
+  _emitRedirect(location) {
+    this.call.redirects.push(location);
+    this._followRequested = false;
+    this._inRedirectEvent = true;
+    this.emit('redirect', 302, 'GET', location, {});
+    this._inRedirectEvent = false;
+    if (this.aborted) {
+      this.call.abortedRedirects += 1;
+      return;
+    }
+    if (!this._followRequested) {
+      // 未同步调用 followRedirect(): 按 Electron 语义取消请求
+      this.call.canceledRedirects += 1;
+      this.aborted = true;
+      queueMicrotask(() => this.emit('abort'));
+      return;
+    }
+    this.call.followedRedirects += 1;
+    this._hop += 1;
+    queueMicrotask(() => this._advance());
+  }
 }
 
-function makeRedirectResponse(location, status = 302) {
+function scriptedRequest(scriptOrFactory) {
+  const calls = [];
+  netRequestImpl = (options) => {
+    const call = {
+      options,
+      redirects: [],
+      followedRedirects: 0,
+      abortedRedirects: 0,
+      canceledRedirects: 0,
+      request: null,
+      response: null,
+    };
+    const script =
+      typeof scriptOrFactory === 'function' ? scriptOrFactory(options, calls.length) : scriptOrFactory;
+    const request = new FakeClientRequest(options, script, call);
+    call.request = request;
+    calls.push(call);
+    return request;
+  };
+  return calls;
+}
+
+function okResponse(cfg = {}) {
+  const payload = cfg.payload ?? 'installer-bytes';
+  const chunks = cfg.chunks ?? [Buffer.from(payload)];
   return {
-    ok: false,
-    status,
-    url: '',
+    status: cfg.status ?? 200,
+    url: cfg.url ?? '',
     headers: {
-      get: (name) => (name.toLowerCase() === 'location' ? location : null),
+      'content-length': [String(Buffer.byteLength(payload))],
+      ...(cfg.headers ?? {}),
     },
-    body: { cancel: async () => {} },
+    chunks,
+    delayMs: cfg.delayMs,
+    abortAfterChunks: cfg.abortAfterChunks,
+    errorAfterChunks: cfg.errorAfterChunks,
+    abortAtEnd: cfg.abortAtEnd,
+    closeWithoutEnd: cfg.closeWithoutEnd,
+    error: cfg.error,
   };
 }
 
@@ -264,7 +440,9 @@ const RELEASE_URL = (name) =>
   `https://github.com/jauxgit/editor-app/releases/download/v1.8.0/${name}`;
 
 async function downloadTrustedInstaller(name, payload = 'installer-bytes') {
-  netFetchImpl = async () => makeOkResponse(payload);
+  scriptedRequest({
+    steps: [{ response: okResponse({ payload, url: RELEASE_URL(name) }) }],
+  });
   windowsState.focused = makeFakeWindow();
   const result = await ipcHandlers.get('download:start')(trustedEvent(), {
     url: RELEASE_URL(name),
@@ -1066,9 +1244,22 @@ test('updateStore.installAndRestart keeps ready on canceled and reports real err
   );
 });
 
-test('download:start blocks non-repo and redirect escapes, streams allowed release to disk', async () => {
+const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+
+function partFilesFor(name) {
+  return fs
+    .readdirSync(updatesDir)
+    .filter((entry) => entry.startsWith(`${name}.`) && entry.endsWith('.part'));
+}
+
+test('download:start rejects untrusted initial URLs without creating a request', async () => {
   resetState();
   windowsState.focused = makeFakeWindow();
+  let requestCreated = false;
+  netRequestImpl = () => {
+    requestCreated = true;
+    throw new Error('net.request should not be called');
+  };
   const download = ipcHandlers.get('download:start');
 
   const bad = await download(trustedEvent(), {
@@ -1082,90 +1273,315 @@ test('download:start blocks non-repo and redirect escapes, streams allowed relea
     filename: 'a.exe',
   });
   assert.deepEqual(httpBad, { success: false, reason: 'untrusted_download_url' });
+  assert.equal(requestCreated, false);
+});
 
-  netFetchImpl = async () => makeRedirectResponse('https://evil.example/payload.exe', 302);
+test('download:start rejects untrusted or invalid redirects without following or writing', async () => {
+  resetState();
+  windowsState.focused = makeFakeWindow();
+  const download = ipcHandlers.get('download:start');
+
+  const evilCalls = scriptedRequest({
+    steps: [
+      { redirect: 'https://evil.example/payload.exe' },
+      { response: okResponse({ payload: 'never-written' }) },
+    ],
+  });
   const redirectBad = await download(trustedEvent(), {
     url: RELEASE_URL('RedirectBad.exe'),
     filename: 'RedirectBad.exe',
   });
   assert.deepEqual(redirectBad, { success: false, reason: 'untrusted_redirect' });
+  assert.equal(evilCalls.length, 1);
+  assert.equal(evilCalls[0].options.redirect, 'manual');
+  assert.equal(evilCalls[0].options.url, RELEASE_URL('RedirectBad.exe'));
+  assert.equal(evilCalls[0].request.followRedirectCalls, 0);
+  assert.equal(evilCalls[0].followedRedirects, 0);
+  assert.equal(evilCalls[0].abortedRedirects, 1);
+  assert.equal(evilCalls[0].canceledRedirects, 0);
   assert.equal(fs.existsSync(path.join(updatesDir, 'RedirectBad.exe')), false);
+  assert.deepEqual(partFilesFor('RedirectBad.exe'), []);
 
-  const calls = [];
-  let step = 0;
-  netFetchImpl = async (url, init) => {
-    calls.push({ url, init });
-    step += 1;
-    if (step === 1) {
-      return makeRedirectResponse(
-        'https://objects.githubusercontent.com/github-production-release-asset/1',
-        302,
-      );
-    }
-    return makeOkResponse('redirected-bytes', {
-      url: 'https://objects.githubusercontent.com/github-production-release-asset/1',
-    });
-  };
+  const invalidCalls = scriptedRequest({
+    steps: [{ redirect: 'http://[' }, { response: okResponse({ payload: 'never-written' }) }],
+  });
+  const invalid = await download(trustedEvent(), {
+    url: RELEASE_URL('RedirectInvalid.exe'),
+    filename: 'RedirectInvalid.exe',
+  });
+  assert.deepEqual(invalid, { success: false, reason: 'invalid_redirect' });
+  assert.equal(invalidCalls[0].request.followRedirectCalls, 0);
+  assert.equal(invalidCalls[0].followedRedirects, 0);
+  assert.equal(invalidCalls[0].abortedRedirects, 1);
+  assert.equal(invalidCalls[0].canceledRedirects, 0);
+  assert.equal(fs.existsSync(path.join(updatesDir, 'RedirectInvalid.exe')), false);
+  assert.deepEqual(partFilesFor('RedirectInvalid.exe'), []);
+});
+
+test('download:start rejects non-2xx HTTP statuses without writing', async () => {
+  resetState();
+  windowsState.focused = makeFakeWindow();
+  const download = ipcHandlers.get('download:start');
+
+  const notFoundCalls = scriptedRequest({
+    steps: [
+      { response: okResponse({ status: 404, payload: 'not found' }) },
+    ],
+  });
+  const notFound = await download(trustedEvent(), {
+    url: RELEASE_URL('Http404.exe'),
+    filename: 'Http404.exe',
+  });
+  assert.deepEqual(notFound, { success: false, reason: 'HTTP 404' });
+  assert.equal(notFoundCalls[0].response.destroyed, true);
+  assert.equal(fs.existsSync(path.join(updatesDir, 'Http404.exe')), false);
+  assert.deepEqual(partFilesFor('Http404.exe'), []);
+
+  const serverErrCalls = scriptedRequest({
+    steps: [
+      { response: okResponse({ status: 503, payload: 'unavailable' }) },
+    ],
+  });
+  const serverErr = await download(trustedEvent(), {
+    url: RELEASE_URL('Http503.exe'),
+    filename: 'Http503.exe',
+  });
+  assert.deepEqual(serverErr, { success: false, reason: 'HTTP 503' });
+  assert.equal(serverErrCalls[0].response.destroyed, true);
+  assert.equal(fs.existsSync(path.join(updatesDir, 'Http503.exe')), false);
+  assert.deepEqual(partFilesFor('Http503.exe'), []);
+});
+
+test('download:start follows allowed multi-hop redirects, streams progress and registers installer', async () => {
+  resetState();
+  const progressEvents = [];
+  windowsState.focused = makeFakeWindow(progressEvents);
+  const download = ipcHandlers.get('download:start');
+  const hop1 =
+    'https://github.com/jauxgit/editor-app/releases/download/v1.11.0/MarkEdit.Setup.exe';
+  const hop2 = 'https://objects.githubusercontent.com/github-production-release-asset/1';
+  const hop3 = 'https://release-assets.githubusercontent.com/github-production-release-asset/2';
+
+  const calls = scriptedRequest({
+    steps: [
+      { redirect: hop1 },
+      { redirect: hop2 },
+      { redirect: hop3 },
+      {
+        response: okResponse({
+          chunks: [Buffer.from('hello '), Buffer.from('world')],
+          headers: { 'content-length': ['11'] },
+        }),
+      },
+    ],
+  });
+
   const ok = await download(trustedEvent(), {
-    url: RELEASE_URL('RedirectOk.exe'),
-    filename: 'RedirectOk.exe',
+    url: RELEASE_URL('MultiHop.exe'),
+    filename: 'MultiHop.exe',
   });
-  assert.equal(ok.success, true);
-  assert.equal(ok.filePath, path.join(updatesDir, 'RedirectOk.exe'));
-  assert.equal(fs.readFileSync(ok.filePath, 'utf8'), 'redirected-bytes');
-  assert.equal(calls.length, 2);
-  assert.equal(calls.every((c) => c.init?.redirect === 'manual'), true);
-  assert.equal(calls[0].url.startsWith('https://github.com/jauxgit/editor-app/'), true);
-  assert.equal(
-    calls[1].url,
-    'https://objects.githubusercontent.com/github-production-release-asset/1',
+  assert.equal(ok.success, true, `download failed: ${ok.reason}`);
+  assert.equal(ok.filePath, path.join(updatesDir, 'MultiHop.exe'));
+  assert.equal(fs.readFileSync(ok.filePath, 'utf8'), 'hello world');
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.redirect, 'manual');
+  assert.deepEqual(calls[0].redirects, [hop1, hop2, hop3]);
+  assert.equal(calls[0].followedRedirects, 3);
+  assert.equal(calls[0].abortedRedirects, 0);
+  assert.equal(calls[0].canceledRedirects, 0);
+  // 每次 followRedirect 都必须在 redirect 事件回调内同步调用，否则 mock 会判为取消
+  assert.equal(calls[0].request.followRedirectOutsideEventCalls, 0);
+  assert.equal(calls[0].request.followRedirectCalls, 3);
+  // Electron IncomingMessage 契约：end 必须在 data 之前注册
+  const endIdx = calls[0].response.listenerOrder.indexOf('end');
+  const dataIdx = calls[0].response.listenerOrder.indexOf('data');
+  assert.ok(endIdx >= 0 && dataIdx > endIdx, `end (${endIdx}) must be registered before data (${dataIdx})`);
+
+  assert.ok(progressEvents.length >= 3);
+  assert.deepEqual(progressEvents[0], { received: 6, total: 11, percent: 55 });
+  assert.deepEqual(progressEvents.at(-1), {
+    done: true,
+    filePath: ok.filePath,
+    received: 11,
+    total: 11,
+    percent: 100,
+  });
+  assert.deepEqual(partFilesFor('MultiHop.exe'), []);
+
+  // 成功后文件已登记 trustedInstallers：安装入口不再报 untrusted_installer
+  windowsState.list = [{ __allowClose: false }];
+  windowsState.fromWebContents = makeConfirmWindow(false);
+  assert.deepEqual(
+    await ipcHandlers.get('update:installAndRestart')(trustedEvent(), ok.filePath),
+    { success: false, reason: 'canceled' },
   );
+  windowsState.list = [];
+  windowsState.fromWebContents = null;
+});
 
-  netFetchImpl = async () => makeOkResponse('x', { url: 'https://evil.example/x' });
-  const crossOrigin = await download(trustedEvent(), {
-    url: RELEASE_URL('CrossOrigin.exe'),
-    filename: 'CrossOrigin.exe',
-  });
-  assert.deepEqual(crossOrigin, { success: false, reason: 'untrusted_redirect' });
+test('download:start blocks more than 5 redirects', async () => {
+  resetState();
+  windowsState.focused = makeFakeWindow();
+  const download = ipcHandlers.get('download:start');
+  const steps = Array.from({ length: 6 }, (_, index) => ({
+    redirect: `https://release-assets.githubusercontent.com/github-production-release-asset/${index + 1}`,
+  }));
+  steps.push({ response: okResponse({ payload: 'never-written' }) });
+  const calls = scriptedRequest({ steps });
 
-  let hops = 0;
-  netFetchImpl = async () => {
-    hops += 1;
-    return makeRedirectResponse(
-      'https://release-assets.githubusercontent.com/github-production-release-asset/1',
-      302,
-    );
-  };
   const tooMany = await download(trustedEvent(), {
     url: RELEASE_URL('TooMany.exe'),
     filename: 'TooMany.exe',
   });
   assert.deepEqual(tooMany, { success: false, reason: 'too_many_redirects' });
-  assert.equal(hops, 6);
+  assert.equal(calls[0].redirects.length, 6);
+  assert.equal(calls[0].followedRedirects, 5);
+  assert.equal(calls[0].abortedRedirects, 1);
+  assert.equal(calls[0].canceledRedirects, 0);
+  assert.equal(calls[0].request.followRedirectCalls, 5);
+  assert.equal(calls[0].request.followRedirectOutsideEventCalls, 0);
+  assert.equal(fs.existsSync(path.join(updatesDir, 'TooMany.exe')), false);
+  assert.deepEqual(partFilesFor('TooMany.exe'), []);
+});
 
-  netFetchImpl = async () => ({
-    ok: true,
-    status: 200,
-    url: '',
-    headers: { get: () => String(600 * 1024 * 1024) },
-    body: { getReader: () => ({ read: async () => ({ done: true }), cancel: async () => {} }) },
+test('download:start rejects oversized content-length and streamed bytes, cleaning .part', async () => {
+  resetState();
+  windowsState.focused = makeFakeWindow();
+  const download = ipcHandlers.get('download:start');
+
+  const headerCalls = scriptedRequest({
+    steps: [
+      {
+        response: okResponse({
+          payload: 'x',
+          headers: { 'content-length': String(600 * 1024 * 1024) },
+        }),
+      },
+    ],
   });
   const tooLarge = await download(trustedEvent(), {
-    url: RELEASE_URL('TooLarge.exe'),
-    filename: 'TooLarge.exe',
+    url: RELEASE_URL('TooLargeHeader.exe'),
+    filename: 'TooLargeHeader.exe',
   });
   assert.deepEqual(tooLarge, { success: false, reason: 'file_too_large' });
+  assert.equal(headerCalls[0].request.aborted, true);
+  assert.equal(fs.existsSync(path.join(updatesDir, 'TooLargeHeader.exe')), false);
+  assert.deepEqual(partFilesFor('TooLargeHeader.exe'), []);
+
+  const hugeChunk = Buffer.allocUnsafe(MAX_DOWNLOAD_BYTES + 1);
+  const streamCalls = scriptedRequest({
+    steps: [
+      {
+        response: okResponse({
+          chunks: [hugeChunk],
+          headers: { 'content-length': undefined },
+        }),
+      },
+    ],
+  });
+  const tooLargeStream = await download(trustedEvent(), {
+    url: RELEASE_URL('TooLargeStream.exe'),
+    filename: 'TooLargeStream.exe',
+  });
+  assert.deepEqual(tooLargeStream, { success: false, reason: 'file_too_large' });
+  assert.equal(streamCalls[0].request.aborted, true);
+  assert.equal(fs.existsSync(path.join(updatesDir, 'TooLargeStream.exe')), false);
+  assert.deepEqual(partFilesFor('TooLargeStream.exe'), []);
+});
+
+test('download:start cleans .part on mid-stream aborts, errors and disconnects', async () => {
+  resetState();
+  windowsState.focused = makeFakeWindow();
+  const download = ipcHandlers.get('download:start');
+
+  const cases = [
+    {
+      name: 'TruncatedBody.exe',
+      steps: [
+        {
+          response: okResponse({
+            chunks: [Buffer.from('short-body')],
+            headers: { 'content-length': '100' },
+          }),
+        },
+      ],
+      reason: 'download_incomplete',
+    },
+    {
+      name: 'AbortMidStream.exe',
+      steps: [
+        {
+          response: okResponse({
+            chunks: [Buffer.from('part-one'), Buffer.from('part-two')],
+            abortAfterChunks: 1,
+          }),
+        },
+      ],
+      reason: 'download_aborted',
+    },
+    {
+      name: 'StreamError.exe',
+      steps: [
+        {
+          response: okResponse({
+            chunks: [Buffer.from('part-one'), Buffer.from('part-two')],
+            errorAfterChunks: 1,
+            error: new Error('stream boom'),
+          }),
+        },
+      ],
+      reason: 'stream boom',
+    },
+    {
+      name: 'RequestError.exe',
+      steps: [{ requestError: new Error('net::ERR_CONNECTION_RESET') }],
+      reason: 'net::ERR_CONNECTION_RESET',
+    },
+    {
+      name: 'Disconnect.exe',
+      steps: [
+        {
+          response: okResponse({
+            chunks: [Buffer.from('partial')],
+            closeWithoutEnd: true,
+          }),
+        },
+      ],
+      reason: 'download_incomplete',
+    },
+  ];
+
+  for (const testCase of cases) {
+    const calls = scriptedRequest({ steps: testCase.steps });
+    const result = await download(trustedEvent(), {
+      url: RELEASE_URL(testCase.name),
+      filename: testCase.name,
+    });
+    assert.deepEqual(result, { success: false, reason: testCase.reason });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].canceledRedirects, 0);
+    assert.equal(fs.existsSync(path.join(updatesDir, testCase.name)), false);
+    assert.deepEqual(partFilesFor(testCase.name), []);
+  }
 });
 
 test('concurrent same-name downloads isolate temporary .part files', async () => {
   resetState();
   windowsState.focused = makeFakeWindow();
-  let call = 0;
-  netFetchImpl = async () => {
-    call += 1;
-    const payload = call === 1 ? 'payload-one' : 'payload-two';
-    return makeOkResponse(payload, { delayMs: 10 });
-  };
+  const calls = scriptedRequest((_options, index) => {
+    const payload = index === 0 ? 'payload-one' : 'payload-two';
+    return {
+      steps: [
+        {
+          response: okResponse({
+            payload,
+            delayMs: 10,
+          }),
+        },
+      ],
+    };
+  });
   const download = ipcHandlers.get('download:start');
   const name = 'Concurrent.exe';
   const request = () =>
@@ -1174,6 +1590,8 @@ test('concurrent same-name downloads isolate temporary .part files', async () =>
   const [first, second] = await Promise.all([request(), request()]);
   assert.equal(first.success, true, `first failed: ${first.reason}`);
   assert.equal(second.success, true, `second failed: ${second.reason}`);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.every((c) => c.options.redirect === 'manual'), true);
   const finalContent = fs.readFileSync(path.join(updatesDir, name), 'utf8');
   assert.ok(['payload-one', 'payload-two'].includes(finalContent));
   const leftovers = fs.readdirSync(updatesDir).filter((entry) => entry.endsWith('.part'));

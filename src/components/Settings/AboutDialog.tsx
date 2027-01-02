@@ -18,6 +18,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
   const status = useUpdateStore((s) => s.status);
   const latestVersion = useUpdateStore((s) => s.latestVersion);
   const progress = useUpdateStore((s) => s.progress);
+  const assets = useUpdateStore((s) => s.assets);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
   const startDownload = useUpdateStore((s) => s.startDownload);
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
@@ -112,11 +113,14 @@ export function AboutDialog({ isOpen, onClose }: Props) {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={handleCheck}
+                onClick={() => {
+                  if (assets.length > 0) void startDownload();
+                  else handleCheck();
+                }}
                 className="flex-1 py-2 rounded-[var(--radius-control)] text-xs font-medium transition-colors bg-[var(--accent)] hover:bg-[var(--accent-hover)]"
                 style={baseStyle}
               >
-                {t('about.checkUpdate')}
+                {assets.length > 0 ? t('about.download') : t('about.checkUpdate')}
               </button>
               <a
                 href={GITHUB_RELEASES}
