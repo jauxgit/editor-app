@@ -1,7 +1,7 @@
 import { joinPath } from '../commands'
 import { parentDir } from '../pathUtils'
 
-export type ExportFormat = 'pdf' | 'html' | 'docx' | 'png' | 'txt'
+export type ExportFormat = 'pdf' | 'html' | 'docx' | 'txt'
 
 export type PdfPageSize = 'A4' | 'Letter' | 'Legal' | 'A3' | 'A5'
 export type PdfMarginPreset = 'default' | 'narrow' | 'wide' | 'none'

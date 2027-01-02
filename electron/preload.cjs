@@ -115,7 +115,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readLocalImageForExport: (filePath) => ipcRenderer.invoke('export:readLocalImage', filePath),
   exportSaveFile: (payload) => ipcRenderer.invoke('export:saveFile', payload),
   exportPdf: (payload) => ipcRenderer.invoke('export:pdf', payload),
-  exportPng: (payload) => ipcRenderer.invoke('export:png', payload),
 
   // ===== 全局搜索 =====
   searchFiles: (root, query) => ipcRenderer.invoke('search:files', root, query),

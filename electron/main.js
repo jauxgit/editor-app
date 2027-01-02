@@ -2262,12 +2262,10 @@ ipcMain.handle('update:installAndRestart', async (event, installerPath) => {
   }
 });
 
-// ===== 文档多格式导出（HTML / PDF / DOCX / PNG / TXT） =====
+// ===== 文档多格式导出（HTML / PDF / DOCX / TXT） =====
 const MAX_EXPORT_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_EXPORT_OUTPUT_BYTES = 128 * 1024 * 1024;
 const MAX_EXPORT_HTML_BYTES = 64 * 1024 * 1024;
-// 2x DPR 下 8000 CSS px = 16000 物理像素，安全落在常见 GPU 16384 纹理上限内
-const MAX_PNG_CAPTURE_HEIGHT = 8000;
 const EXPORT_RENDER_TIMEOUT_MS = 30 * 1000;
 
 const ALLOWED_PDF_PAGE_SIZES = new Set(['A3', 'A4', 'A5', 'Letter', 'Legal']);
@@ -2582,108 +2580,6 @@ ipcMain.handle('export:pdf', async (event, payload) => {
     }
     await writeAtomicExportFile(realTarget, pdfBuffer);
     return { ok: true, filePath: realTarget };
-  } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
-  }
-});
-
-// 导出高清长图 PNG：无 JS 隐藏窗口 + CDP Page.captureScreenshot (2x DPR)
-ipcMain.handle('export:png', async (event, payload) => {
-  assertTrustedSender(event);
-  const win =
-    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
-  if (!win) return { ok: false, reason: 'no_window' };
-
-  const { html, defaultPath, title, width } = payload || {};
-  if (typeof html !== 'string' || html.length === 0) {
-    return { ok: false, reason: 'empty_export_html' };
-  }
-  if (Buffer.byteLength(html, 'utf8') > MAX_EXPORT_HTML_BYTES) {
-    return { ok: false, reason: 'export_html_too_large' };
-  }
-
-  const captureWidth = Math.min(Math.max(Number(width) || 860, 480), 1600);
-  const result = await dialog.showSaveDialog(win, {
-    title: typeof title === 'string' && title ? title : 'Export Image',
-    defaultPath: typeof defaultPath === 'string' ? defaultPath : 'document.png',
-    filters: [{ name: 'PNG Image', extensions: ['png'] }],
-  });
-  if (result.canceled || !result.filePath) {
-    return { ok: false, canceled: true };
-  }
-
-  const realTarget = resolveExportTargetPath(result.filePath);
-  if (!realTarget) {
-    return { ok: false, reason: 'forbidden' };
-  }
-
-  try {
-    const { pngBuffer, truncated } = await withHiddenExportWindow(
-      html,
-      { width: captureWidth, height: 900 },
-      async (exportWin) => {
-        const dbg = exportWin.webContents.debugger;
-        dbg.attach('1.3');
-        try {
-          const metrics = await withTimeout(
-            dbg.sendCommand('Page.getLayoutMetrics'),
-            EXPORT_RENDER_TIMEOUT_MS,
-            'png_metrics_timeout',
-          );
-          const rawHeight = Math.ceil(
-            metrics?.cssContentSize?.height ?? metrics?.contentSize?.height ?? 1200,
-          );
-          const captureHeight = Math.min(
-            Math.max(rawHeight, 200),
-            MAX_PNG_CAPTURE_HEIGHT,
-          );
-          const wasTruncated = rawHeight > MAX_PNG_CAPTURE_HEIGHT;
-
-          await withTimeout(
-            dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
-              width: captureWidth,
-              height: captureHeight,
-              deviceScaleFactor: 2,
-              mobile: false,
-            }),
-            EXPORT_RENDER_TIMEOUT_MS,
-            'png_metrics_override_timeout',
-          );
-
-          const shot = await withTimeout(
-            dbg.sendCommand('Page.captureScreenshot', {
-              format: 'png',
-              captureBeyondViewport: true,
-              fromSurface: true,
-              clip: {
-                x: 0,
-                y: 0,
-                width: captureWidth,
-                height: captureHeight,
-                scale: 1,
-              },
-            }),
-            EXPORT_RENDER_TIMEOUT_MS,
-            'png_capture_timeout',
-          );
-          if (!shot || typeof shot.data !== 'string' || shot.data.length === 0) {
-            throw new Error('empty_png');
-          }
-          return {
-            pngBuffer: Buffer.from(shot.data, 'base64'),
-            truncated: wasTruncated,
-          };
-        } finally {
-          try {
-            if (dbg.isAttached?.()) dbg.detach();
-          } catch {
-            /* ignore */
-          }
-        }
-      },
-    );
-    await writeAtomicExportFile(realTarget, pngBuffer);
-    return { ok: true, filePath: realTarget, truncated };
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
