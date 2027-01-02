@@ -7,6 +7,7 @@ import {
   nativeImage,
   net,
   protocol,
+  session,
   shell,
 } from 'electron';
 import { spawn } from 'node:child_process';
@@ -42,7 +43,8 @@ import {
   resolve as resolvePath,
   sep,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Work around Chromium GPU process crashes on some Windows dev environments.
 // Must be configured before app is ready.
@@ -2260,6 +2262,433 @@ ipcMain.handle('update:installAndRestart', async (event, installerPath) => {
   }
 });
 
+// ===== 文档多格式导出（HTML / PDF / DOCX / PNG / TXT） =====
+const MAX_EXPORT_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_EXPORT_OUTPUT_BYTES = 128 * 1024 * 1024;
+const MAX_EXPORT_HTML_BYTES = 64 * 1024 * 1024;
+// 2x DPR 下 8000 CSS px = 16000 物理像素，安全落在常见 GPU 16384 纹理上限内
+const MAX_PNG_CAPTURE_HEIGHT = 8000;
+const EXPORT_RENDER_TIMEOUT_MS = 30 * 1000;
+
+const ALLOWED_PDF_PAGE_SIZES = new Set(['A3', 'A4', 'A5', 'Letter', 'Legal']);
+const PDF_MARGIN_PRESETS = {
+  default: { marginType: 'custom', top: 0.7, bottom: 0.7, left: 0.6, right: 0.6 },
+  narrow: { marginType: 'custom', top: 0.45, bottom: 0.45, left: 0.4, right: 0.4 },
+  wide: { marginType: 'custom', top: 1.0, bottom: 1.0, left: 0.9, right: 0.9 },
+  none: { marginType: 'none' },
+};
+
+function escapeHtmlText(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isInsideAppPath(realTarget) {
+  const realApp = resolveRealTargetPath(app.getAppPath());
+  return Boolean(realApp && isPathWithin(realApp, realTarget));
+}
+
+// 导出目标路径校验：经 showSaveDialog 选定后仍须验证 canonical 路径且避开敏感/应用目录；
+// 不写入 trustedRoots，仅授权本次导出落盘。
+function resolveExportTargetPath(filePath) {
+  const real = resolveRealTargetPath(filePath);
+  if (!real) return null;
+  if (
+    isSensitivePath(real) ||
+    isInsideUserData(real) ||
+    isInsidePluginsDir(real) ||
+    isInsideAppPath(real)
+  ) {
+    return null;
+  }
+  return real;
+}
+
+async function writeAtomicExportFile(realTargetPath, data) {
+  const partPath = `${realTargetPath}.${randomBytes(6).toString('hex')}.part`;
+  try {
+    await writeFile(partPath, data, { flag: 'wx' });
+    await renameWithRetry(partPath, realTargetPath);
+  } catch (err) {
+    try {
+      await unlink(partPath);
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
+function buildPdfPrintOptions(rawOptions = {}) {
+  const pageSize = ALLOWED_PDF_PAGE_SIZES.has(rawOptions.pageSize)
+    ? rawOptions.pageSize
+    : 'A4';
+  const landscape = Boolean(rawOptions.landscape);
+  const marginsKey =
+    typeof rawOptions.marginsType === 'string' && rawOptions.marginsType in PDF_MARGIN_PRESETS
+      ? rawOptions.marginsType
+      : 'default';
+  const displayHeaderFooter =
+    Boolean(rawOptions.displayHeaderFooter) && marginsKey !== 'none';
+  const printBackground = rawOptions.printBackground !== false;
+  const safeTitle = escapeHtmlText(rawOptions.headerTitle || '').slice(0, 120);
+
+  const opts = {
+    pageSize,
+    landscape,
+    printBackground,
+    margins: { ...PDF_MARGIN_PRESETS[marginsKey] },
+    displayHeaderFooter,
+  };
+
+  if (displayHeaderFooter) {
+    opts.headerTemplate = `<div style="width:100%;font-size:8px;color:#64748b;padding:0 16mm;display:flex;justify-content:space-between;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"><span>${safeTitle}</span><span class="date"></span></div>`;
+    opts.footerTemplate = `<div style="width:100%;font-size:8px;color:#64748b;padding:0 16mm;display:flex;justify-content:flex-end;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`;
+  }
+
+  return opts;
+}
+
+function withTimeout(promise, ms, timeoutMessage) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const timer = setTimeout(() => rejectPromise(new Error(timeoutMessage)), ms);
+    timer.unref?.();
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolvePromise(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        rejectPromise(err);
+      },
+    );
+  });
+}
+
+async function withHiddenExportWindow(html, { width = 960, height = 1200 }, runner) {
+  if (typeof html !== 'string' || html.length === 0) {
+    throw new Error('empty_export_html');
+  }
+  if (Buffer.byteLength(html, 'utf8') > MAX_EXPORT_HTML_BYTES) {
+    throw new Error('export_html_too_large');
+  }
+
+  const tempHtmlPath = join(
+    tmpdir(),
+    `markedit-export-${randomBytes(8).toString('hex')}.html`,
+  );
+  const tempFileUrl = pathToFileURL(tempHtmlPath).toString();
+  const partitionName = `markedit-export-${randomBytes(6).toString('hex')}`;
+  const exportSession = session?.fromPartition?.(partitionName) ?? null;
+  let exportWin = null;
+
+  try {
+    await writeFile(tempHtmlPath, html, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+
+    // 隔离导出会话：仅放行当前临时 HTML 文件自身、data: 与常规 http(s): 外链图片，
+    // 严格拦截其余所有 file://（防绕过 trustedRoots 读本机图片及 Windows SMB NTLM 泄露）、
+    // markedit://、blob: 及未知协议子资源请求。
+    if (exportSession?.webRequest?.onBeforeRequest) {
+      exportSession.webRequest.onBeforeRequest((details, callback) => {
+        const reqUrl = typeof details?.url === 'string' ? details.url : '';
+        const allowed =
+          reqUrl === tempFileUrl ||
+          reqUrl.startsWith('data:') ||
+          reqUrl.startsWith('https://') ||
+          reqUrl.startsWith('http://');
+        callback({ cancel: !allowed });
+      });
+    }
+
+    exportWin = new BrowserWindow({
+      show: false,
+      width,
+      height,
+      useContentSize: true,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        ...(exportSession ? { session: exportSession } : { partition: partitionName }),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        javascript: false,
+        webgl: false,
+        plugins: false,
+      },
+    });
+
+    exportWin.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+    exportWin.webContents.on?.('will-navigate', (navEvent, targetUrl) => {
+      if (targetUrl !== tempFileUrl) {
+        navEvent.preventDefault();
+      }
+    });
+
+    await withTimeout(
+      exportWin.loadFile(tempHtmlPath),
+      EXPORT_RENDER_TIMEOUT_MS,
+      'export_render_timeout',
+    );
+
+    return await runner(exportWin);
+  } finally {
+    if (exportSession?.webRequest?.onBeforeRequest) {
+      try {
+        exportSession.webRequest.onBeforeRequest(null);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (exportWin && !exportWin.isDestroyed?.()) {
+      try {
+        exportWin.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      await unlink(tempHtmlPath);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// 受控本地图片读取（供自包含 HTML / PDF / PNG / DOCX 导出内联图片）
+ipcMain.handle('export:readLocalImage', async (event, rawPath) => {
+  assertTrustedSender(event);
+  const real = isAllowedLocalAssetPath(rawPath);
+  if (!real) return { ok: false, reason: 'forbidden' };
+
+  try {
+    const info = await stat(real);
+    if (!info.isFile()) return { ok: false, reason: 'not_a_file' };
+    if (info.size > MAX_EXPORT_IMAGE_BYTES) {
+      return { ok: false, reason: 'image_too_large' };
+    }
+    const buf = await readFile(real);
+    const mime = MIME_BY_EXTENSION[extname(real).toLowerCase()] || 'application/octet-stream';
+    return {
+      ok: true,
+      dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+      mime,
+      byteLength: buf.length,
+    };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// 通用文本 / 二进制导出保存（HTML / DOCX / TXT）
+ipcMain.handle('export:saveFile', async (event, payload) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  if (!win) return { ok: false, reason: 'no_window' };
+
+  const { defaultPath, title, filters, content, bytes } = payload || {};
+  let data;
+  if (typeof content === 'string') {
+    data = Buffer.from(content, 'utf8');
+  } else if (bytes instanceof Uint8Array || Buffer.isBuffer(bytes)) {
+    data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  } else if (Array.isArray(bytes)) {
+    data = Buffer.from(bytes);
+  } else {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+
+  if (data.byteLength > MAX_EXPORT_OUTPUT_BYTES) {
+    return { ok: false, reason: 'export_too_large' };
+  }
+
+  const safeFilters =
+    Array.isArray(filters) && filters.length > 0
+      ? filters.filter(
+          (f) => f && typeof f.name === 'string' && Array.isArray(f.extensions),
+        )
+      : [{ name: 'All Files', extensions: ['*'] }];
+
+  const result = await dialog.showSaveDialog(win, {
+    title: typeof title === 'string' && title ? title : 'Export',
+    defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined,
+    filters: safeFilters,
+  });
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true };
+  }
+
+  const realTarget = resolveExportTargetPath(result.filePath);
+  if (!realTarget) {
+    return { ok: false, reason: 'forbidden' };
+  }
+
+  try {
+    await writeAtomicExportFile(realTarget, data);
+    return { ok: true, filePath: realTarget };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// 导出 PDF：无 JS 隐藏窗口渲染 HTML 并调用 Chromium 原生 printToPDF
+ipcMain.handle('export:pdf', async (event, payload) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  if (!win) return { ok: false, reason: 'no_window' };
+
+  const { html, defaultPath, title, options } = payload || {};
+  if (typeof html !== 'string' || html.length === 0) {
+    return { ok: false, reason: 'empty_export_html' };
+  }
+  if (Buffer.byteLength(html, 'utf8') > MAX_EXPORT_HTML_BYTES) {
+    return { ok: false, reason: 'export_html_too_large' };
+  }
+
+  const result = await dialog.showSaveDialog(win, {
+    title: typeof title === 'string' && title ? title : 'Export PDF',
+    defaultPath: typeof defaultPath === 'string' ? defaultPath : 'document.pdf',
+    filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+  });
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true };
+  }
+
+  const realTarget = resolveExportTargetPath(result.filePath);
+  if (!realTarget) {
+    return { ok: false, reason: 'forbidden' };
+  }
+
+  try {
+    const printOptions = buildPdfPrintOptions(options);
+    const pdfBuffer = await withHiddenExportWindow(
+      html,
+      { width: printOptions.landscape ? 1200 : 900, height: 1200 },
+      async (exportWin) =>
+        withTimeout(
+          exportWin.webContents.printToPDF(printOptions),
+          EXPORT_RENDER_TIMEOUT_MS,
+          'pdf_print_timeout',
+        ),
+    );
+    if (!pdfBuffer || pdfBuffer.byteLength === 0) {
+      return { ok: false, reason: 'empty_pdf' };
+    }
+    await writeAtomicExportFile(realTarget, pdfBuffer);
+    return { ok: true, filePath: realTarget };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// 导出高清长图 PNG：无 JS 隐藏窗口 + CDP Page.captureScreenshot (2x DPR)
+ipcMain.handle('export:png', async (event, payload) => {
+  assertTrustedSender(event);
+  const win =
+    BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+  if (!win) return { ok: false, reason: 'no_window' };
+
+  const { html, defaultPath, title, width } = payload || {};
+  if (typeof html !== 'string' || html.length === 0) {
+    return { ok: false, reason: 'empty_export_html' };
+  }
+  if (Buffer.byteLength(html, 'utf8') > MAX_EXPORT_HTML_BYTES) {
+    return { ok: false, reason: 'export_html_too_large' };
+  }
+
+  const captureWidth = Math.min(Math.max(Number(width) || 860, 480), 1600);
+  const result = await dialog.showSaveDialog(win, {
+    title: typeof title === 'string' && title ? title : 'Export Image',
+    defaultPath: typeof defaultPath === 'string' ? defaultPath : 'document.png',
+    filters: [{ name: 'PNG Image', extensions: ['png'] }],
+  });
+  if (result.canceled || !result.filePath) {
+    return { ok: false, canceled: true };
+  }
+
+  const realTarget = resolveExportTargetPath(result.filePath);
+  if (!realTarget) {
+    return { ok: false, reason: 'forbidden' };
+  }
+
+  try {
+    const { pngBuffer, truncated } = await withHiddenExportWindow(
+      html,
+      { width: captureWidth, height: 900 },
+      async (exportWin) => {
+        const dbg = exportWin.webContents.debugger;
+        dbg.attach('1.3');
+        try {
+          const metrics = await withTimeout(
+            dbg.sendCommand('Page.getLayoutMetrics'),
+            EXPORT_RENDER_TIMEOUT_MS,
+            'png_metrics_timeout',
+          );
+          const rawHeight = Math.ceil(
+            metrics?.cssContentSize?.height ?? metrics?.contentSize?.height ?? 1200,
+          );
+          const captureHeight = Math.min(
+            Math.max(rawHeight, 200),
+            MAX_PNG_CAPTURE_HEIGHT,
+          );
+          const wasTruncated = rawHeight > MAX_PNG_CAPTURE_HEIGHT;
+
+          await withTimeout(
+            dbg.sendCommand('Emulation.setDeviceMetricsOverride', {
+              width: captureWidth,
+              height: captureHeight,
+              deviceScaleFactor: 2,
+              mobile: false,
+            }),
+            EXPORT_RENDER_TIMEOUT_MS,
+            'png_metrics_override_timeout',
+          );
+
+          const shot = await withTimeout(
+            dbg.sendCommand('Page.captureScreenshot', {
+              format: 'png',
+              captureBeyondViewport: true,
+              fromSurface: true,
+              clip: {
+                x: 0,
+                y: 0,
+                width: captureWidth,
+                height: captureHeight,
+                scale: 1,
+              },
+            }),
+            EXPORT_RENDER_TIMEOUT_MS,
+            'png_capture_timeout',
+          );
+          if (!shot || typeof shot.data !== 'string' || shot.data.length === 0) {
+            throw new Error('empty_png');
+          }
+          return {
+            pngBuffer: Buffer.from(shot.data, 'base64'),
+            truncated: wasTruncated,
+          };
+        } finally {
+          try {
+            if (dbg.isAttached?.()) dbg.detach();
+          } catch {
+            /* ignore */
+          }
+        }
+      },
+    );
+    await writeAtomicExportFile(realTarget, pngBuffer);
+    return { ok: true, filePath: realTarget, truncated };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+});
+
 // ===== App Lifecycle =====
 app.whenReady().then(() => {
   registerCustomProtocol();
@@ -2278,6 +2707,7 @@ app.on('window-all-closed', () => {
 
 // 供聚焦单元测试引用的纯逻辑辅助函数
 export {
+  buildPdfPrintOptions,
   buildUniqueImageFilename,
   detectImageExtension,
   extractExternalArgs,
@@ -2290,6 +2720,7 @@ export {
   isSensitivePath,
   isTrustedSenderUrl,
   registerCustomProtocol,
+  resolveExportTargetPath,
   resolveRealTargetPath,
   searchWorkspaceFiles,
 };

@@ -13,6 +13,7 @@ import {
 } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import type { ExportFormat } from '../../lib/export/types';
 import {
   BrandMarkIcon,
   CodeIcon,
@@ -23,9 +24,18 @@ import {
   WindowControlIcon,
 } from '../Common/Icons';
 
-type MenuEntry =
-  | { id: string; label: string; shortcut?: string; action: () => void; divider?: false }
-  | { id: string; divider: true };
+type MenuActionEntry = {
+  id: string;
+  label: string;
+  shortcut?: string;
+  action?: () => void;
+  disabled?: boolean;
+  disabledTitle?: string;
+  submenu?: MenuEntry[];
+  divider?: false;
+};
+
+type MenuEntry = MenuActionEntry | { id: string; divider: true };
 
 interface MenuGroup {
   id: string;
@@ -44,6 +54,7 @@ interface Props {
   onSwitchViewMode: (mode: 'wysiwyg' | 'source') => void;
   searchOpen: boolean;
   onToggleSearchPanel: () => void;
+  onExport: (format: ExportFormat) => void;
 }
 
 const VIEW_MODES = ['wysiwyg', 'source'] as const;
@@ -92,10 +103,12 @@ export function TitleBar({
   onSwitchViewMode,
   searchOpen,
   onToggleSearchPanel,
+  onExport,
 }: Props) {
   const t = useT();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [animOpen, setAnimOpen] = useState<string | null>(null);
+  const [openSubmenu, setOpenSubmenu] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -112,6 +125,7 @@ export function TitleBar({
 
   const selectMenu = useCallback((id: string | null) => {
     setAnimOpen(null);
+    setOpenSubmenu(null);
     setOpenMenu(id);
   }, []);
 
@@ -175,6 +189,13 @@ export function TitleBar({
     fn(adapter);
   };
 
+  const canExport = hasActiveTab && isMarkdown;
+  const exportDisabledTitle = !hasActiveTab
+    ? t('cmd.disabled.noActiveFile')
+    : !isMarkdown
+      ? t('cmd.disabled.markdownOnly')
+      : undefined;
+
   const menuGroups: MenuGroup[] = [
     {
       id: 'file',
@@ -185,6 +206,20 @@ export function TitleBar({
         { id: 'open-file', label: t('menu.openFile'), shortcut: 'Ctrl+O', action: () => void openFileFromDialog() },
         { id: 'open-folder', label: t('menu.openFolder'), shortcut: 'Ctrl+Shift+O', action: () => void openFolderFromDialog() },
         { id: 'save', label: t('menu.save'), shortcut: 'Ctrl+S', action: () => void saveActiveTab() },
+        { id: 'sep-export', divider: true },
+        {
+          id: 'export',
+          label: t('menu.export'),
+          disabled: !canExport,
+          disabledTitle: exportDisabledTitle,
+          submenu: [
+            { id: 'export-pdf', label: t('menu.exportPdf'), action: () => onExport('pdf') },
+            { id: 'export-html', label: t('menu.exportHtml'), action: () => onExport('html') },
+            { id: 'export-docx', label: t('menu.exportDocx'), action: () => onExport('docx') },
+            { id: 'export-png', label: t('menu.exportPng'), action: () => onExport('png') },
+            { id: 'export-txt', label: t('menu.exportTxt'), action: () => onExport('txt') },
+          ],
+        },
         { id: 'sep1', divider: true },
         { id: 'close-tab', label: t('menu.closeTab'), shortcut: 'Ctrl+W', action: () => void closeActiveTab() },
         { id: 'sep2', divider: true },
@@ -365,22 +400,121 @@ export function TitleBar({
                     opacity: visible ? 1 : 0,
                   }}
                 >
-                  {menu.items.map((item) =>
-                    item.divider ? (
-                      <div
-                        key={item.id}
-                        className="mx-1.5 my-1 border-t"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      />
-                    ) : (
+                  {menu.items.map((item) => {
+                    if (item.divider) {
+                      return (
+                        <div
+                          key={item.id}
+                          className="mx-1.5 my-1 border-t"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        />
+                      );
+                    }
+                    if (item.submenu) {
+                      const subOpen = !item.disabled && openSubmenu === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className="relative"
+                          onMouseEnter={() => {
+                            if (!item.disabled) setOpenSubmenu(item.id);
+                          }}
+                        >
+                          <button
+                            type="button"
+                            disabled={item.disabled}
+                            title={item.disabledTitle}
+                            aria-haspopup="menu"
+                            aria-expanded={subOpen}
+                            onClick={() => {
+                              if (!item.disabled) {
+                                setOpenSubmenu((prev) => (prev === item.id ? null : item.id));
+                              }
+                            }}
+                            className={`titlebar-dropdown-item w-full flex items-center justify-between px-2.5 py-1.5 text-left text-xs rounded-[var(--radius-micro)] transition-colors duration-75 ${
+                              item.disabled ? 'opacity-45 cursor-not-allowed' : ''
+                            }`}
+                          >
+                            <span>{item.label}</span>
+                            <svg
+                              width="10"
+                              height="10"
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="ml-6 opacity-70"
+                            >
+                              <path d="M4.5 2.5L8 6l-3.5 3.5" />
+                            </svg>
+                          </button>
+
+                          {subOpen && (
+                            <div
+                              role="menu"
+                              className="absolute top-0 left-full ml-1 z-50 w-52 p-1 rounded-[var(--radius-sheet)] border"
+                              style={{
+                                background: 'var(--bg-elevated)',
+                                borderColor: 'var(--border-hairline)',
+                                color: 'var(--text-primary)',
+                                boxShadow: 'var(--shadow-float)',
+                              }}
+                            >
+                              {item.submenu.map((sub) =>
+                                sub.divider ? (
+                                  <div
+                                    key={sub.id}
+                                    className="mx-1.5 my-1 border-t"
+                                    style={{ borderColor: 'var(--border-subtle)' }}
+                                  />
+                                ) : (
+                                  <button
+                                    key={sub.id}
+                                    type="button"
+                                    disabled={sub.disabled}
+                                    title={sub.disabledTitle}
+                                    onClick={() => {
+                                      if (sub.disabled) return;
+                                      sub.action?.();
+                                      selectMenu(null);
+                                    }}
+                                    className={`titlebar-dropdown-item w-full flex items-center justify-between px-2.5 py-1.5 text-left text-xs rounded-[var(--radius-micro)] transition-colors duration-75 ${
+                                      sub.disabled ? 'opacity-45 cursor-not-allowed' : ''
+                                    }`}
+                                  >
+                                    <span>{sub.label}</span>
+                                    {sub.shortcut && (
+                                      <span data-sc className="font-mono text-[11px] ml-4">
+                                        {formatShortcut(sub.shortcut)}
+                                      </span>
+                                    )}
+                                  </button>
+                                ),
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
                       <button
                         key={item.id}
                         type="button"
+                        disabled={item.disabled}
+                        title={item.disabledTitle}
+                        onMouseEnter={() => {
+                          if (openSubmenu) setOpenSubmenu(null);
+                        }}
                         onClick={() => {
-                          item.action();
+                          if (item.disabled) return;
+                          item.action?.();
                           selectMenu(null);
                         }}
-                        className="titlebar-dropdown-item w-full flex items-center justify-between px-2.5 py-1.5 text-left text-xs rounded-[var(--radius-micro)] transition-colors duration-75"
+                        className={`titlebar-dropdown-item w-full flex items-center justify-between px-2.5 py-1.5 text-left text-xs rounded-[var(--radius-micro)] transition-colors duration-75 ${
+                          item.disabled ? 'opacity-45 cursor-not-allowed' : ''
+                        }`}
                       >
                         <span>{item.label}</span>
                         {item.shortcut && (
@@ -389,8 +523,8 @@ export function TitleBar({
                           </span>
                         )}
                       </button>
-                    ),
-                  )}
+                    );
+                  })}
                 </div>
               )}
             </div>
