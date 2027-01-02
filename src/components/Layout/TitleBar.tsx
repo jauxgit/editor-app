@@ -216,7 +216,6 @@ export function TitleBar({
             { id: 'export-pdf', label: t('menu.exportPdf'), action: () => onExport('pdf') },
             { id: 'export-html', label: t('menu.exportHtml'), action: () => onExport('html') },
             { id: 'export-docx', label: t('menu.exportDocx'), action: () => onExport('docx') },
-            { id: 'export-png', label: t('menu.exportPng'), action: () => onExport('png') },
             { id: 'export-txt', label: t('menu.exportTxt'), action: () => onExport('txt') },
           ],
         },

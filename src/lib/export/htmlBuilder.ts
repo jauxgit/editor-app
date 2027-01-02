@@ -24,7 +24,7 @@ export interface BuildStandaloneHtmlOptions {
   language?: 'zh' | 'en'
   docPath?: string | null
   workspaceRoot?: string | null
-  target: 'html' | 'pdf' | 'png'
+  target: 'html' | 'pdf'
   forceLightTheme?: boolean
   readLocalImage?: LocalImageReader
   extraRemarkPlugins?: [Plugin, unknown?][]
@@ -159,7 +159,7 @@ function buildExportStylesheet(params: {
   uiFont: string
   monoFont: string
   fontSize: number
-  target: 'html' | 'pdf' | 'png'
+  target: 'html' | 'pdf'
 }): string {
   const { vars, isDark, uiFont, monoFont, fontSize, target } = params
   const cssVars = Object.entries(vars)
@@ -168,13 +168,8 @@ function buildExportStylesheet(params: {
 
   const bodyBg = isDark ? 'var(--bg-elevated)' : target === 'pdf' ? '#ffffff' : 'var(--bg-elevated)'
   const printBg = isDark ? 'var(--bg-elevated)' : '#ffffff'
-  const pagePadding =
-    target === 'pdf'
-      ? '0'
-      : target === 'png'
-        ? '40px 48px 48px'
-        : '48px clamp(20px, 5vw, 64px) 72px'
-  const maxWidth = target === 'pdf' ? 'none' : target === 'png' ? '100%' : '820px'
+  const pagePadding = target === 'pdf' ? '0' : '48px clamp(20px, 5vw, 64px) 72px'
+  const maxWidth = target === 'pdf' ? 'none' : '820px'
 
   return `:root {
 ${cssVars}

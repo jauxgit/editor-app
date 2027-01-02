@@ -135,7 +135,6 @@ function useRegisterCommands() {
       cmd('file.export-pdf', t('cmd.file.exportPdf'), catFile, ['export', 'pdf', 'print', '导出'], () => window.dispatchEvent(new CustomEvent('open-export-pdf')), { disabledReason: exportDisabledReason }),
       cmd('file.export-html', t('cmd.file.exportHtml'), catFile, ['export', 'html', 'web', '导出'], () => runLazyExport('html'), { disabledReason: exportDisabledReason }),
       cmd('file.export-docx', t('cmd.file.exportDocx'), catFile, ['export', 'word', 'docx', '导出'], () => runLazyExport('docx'), { disabledReason: exportDisabledReason }),
-      cmd('file.export-png', t('cmd.file.exportPng'), catFile, ['export', 'image', 'png', 'screenshot', '长图', '导出'], () => runLazyExport('png'), { disabledReason: exportDisabledReason }),
       cmd('file.export-txt', t('cmd.file.exportTxt'), catFile, ['export', 'text', 'txt', 'plain', '纯文本', '导出'], () => runLazyExport('txt'), { disabledReason: exportDisabledReason }),
       cmd('file.close-tab', t('cmd.file.closeTab'), catFile, ['tab'], () => closeActiveTab(), { shortcut: 'Ctrl+W', disabledReason: hasActiveTab ? null : t('cmd.disabled.noActiveFile') }),
       cmd('tabs.next', t('cmd.tabs.next'), catTabs, ['switch'], () => { activateNextTab(1); }, { shortcut: 'Ctrl+Tab', disabledReason: multipleTabs ? null : t('cmd.disabled.needMultipleTabs') }),

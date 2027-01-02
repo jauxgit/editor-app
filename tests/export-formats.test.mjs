@@ -23,16 +23,6 @@ const windowsState = { focused: null, fromWebContents: null };
 let openDialogResult = { canceled: true, filePaths: [] };
 let saveDialogResult = { canceled: true };
 let pdfBufferImpl = async () => Buffer.from('%PDF-1.4\nfake-pdf');
-let cdpHandlerImpl = async (method) => {
-  if (method === 'Page.getLayoutMetrics') {
-    return { cssContentSize: { width: 860, height: 1400 } };
-  }
-  if (method === 'Emulation.setDeviceMetricsOverride') return {};
-  if (method === 'Page.captureScreenshot') {
-    return { data: Buffer.from('fake-png-bytes').toString('base64') };
-  }
-  return {};
-};
 
 class FakeBrowserWindow {
   static getAllWindows() {
@@ -50,9 +40,6 @@ class FakeBrowserWindow {
     this.destroyed = false;
     this.loadedFiles = [];
     this.pdfCalls = [];
-    this.cdpCalls = [];
-    this.debuggerAttached = false;
-    this.debuggerDetached = false;
     this.windowOpenHandler = null;
     this.willNavigateListeners = [];
 
@@ -67,22 +54,6 @@ class FakeBrowserWindow {
       async printToPDF(opts) {
         self.pdfCalls.push(opts);
         return pdfBufferImpl(opts, self);
-      },
-      debugger: {
-        attach(version) {
-          self.debuggerAttached = true;
-          self.debuggerVersion = version;
-        },
-        isAttached() {
-          return self.debuggerAttached && !self.debuggerDetached;
-        },
-        detach() {
-          self.debuggerDetached = true;
-        },
-        async sendCommand(method, params) {
-          self.cdpCalls.push({ method, params });
-          return cdpHandlerImpl(method, params, self);
-        },
       },
     };
     createdWindows.push(this);
@@ -256,16 +227,6 @@ function resetMocks() {
   openDialogResult = { canceled: true, filePaths: [] };
   saveDialogResult = { canceled: true };
   pdfBufferImpl = async () => Buffer.from('%PDF-1.4\nfake-pdf');
-  cdpHandlerImpl = async (method) => {
-    if (method === 'Page.getLayoutMetrics') {
-      return { cssContentSize: { width: 860, height: 1400 } };
-    }
-    if (method === 'Emulation.setDeviceMetricsOverride') return {};
-    if (method === 'Page.captureScreenshot') {
-      return { data: Buffer.from('fake-png-bytes').toString('base64') };
-    }
-    return {};
-  };
 }
 
 function freshDir(prefix) {
@@ -518,6 +479,10 @@ test('markdownToDocxBytes produces valid OOXML archive with headings, table, cod
 
 // ===== 5. 主进程导出 IPC 安全边界与资源清理 =====
 
+test('export:png handler is not registered', () => {
+  assert.equal(ipcHandlers.has('export:png'), false);
+});
+
 test('export:readLocalImage enforces sender, trust boundary, extension whitelist and symlink guards', async (t) => {
   resetMocks();
   const ws = freshDir('export-img-ws');
@@ -703,42 +668,3 @@ test('export:pdf uses JS-disabled hidden BrowserWindow, escapes header title and
   assert.equal(fs.existsSync(failTarget), false);
 });
 
-test('export:png uses CDP 2x capture, caps tall pages at 16000px and detaches debugger cleanly', async () => {
-  resetMocks();
-  const outDir = freshDir('export-png');
-  const pngTarget = path.join(outDir, 'tall.png');
-  const exportPng = ipcHandlers.get('export:png');
-
-  cdpHandlerImpl = async (method) => {
-    if (method === 'Page.getLayoutMetrics') {
-      return { cssContentSize: { width: 860, height: 22000 } };
-    }
-    if (method === 'Emulation.setDeviceMetricsOverride') return {};
-    if (method === 'Page.captureScreenshot') {
-      return { data: ONE_BY_ONE_PNG.toString('base64') };
-    }
-    return {};
-  };
-
-  saveDialogResult = { canceled: false, filePath: pngTarget };
-  const res = await exportPng(trustedEvent(), {
-    html: '<!DOCTYPE html><html><body><p>Tall</p></body></html>',
-    defaultPath: pngTarget,
-    width: 860,
-  });
-  assert.equal(res.ok, true);
-  assert.equal(res.truncated, true);
-  assert.deepEqual(fs.readFileSync(pngTarget), ONE_BY_ONE_PNG);
-
-  const win = createdWindows[0];
-  assert.equal(win.options.webPreferences.javascript, false);
-  assert.equal(win.debuggerAttached, true);
-  assert.equal(win.debuggerDetached, true);
-  assert.equal(win.destroyed, true);
-  assert.equal(fs.existsSync(win.loadedFiles[0]), false);
-
-  const metricsOverride = win.cdpCalls.find((c) => c.method === 'Emulation.setDeviceMetricsOverride');
-  assert.equal(metricsOverride?.params?.width, 860);
-  assert.equal(metricsOverride?.params?.height, 8000);
-  assert.equal(metricsOverride?.params?.deviceScaleFactor, 2);
-});

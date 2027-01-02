@@ -99,12 +99,6 @@ export interface ElectronAPI {
       printBackground?: boolean
     }
   }) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; reason?: string }>
-  exportPng: (payload: {
-    html: string
-    defaultPath?: string
-    title?: string
-    width?: number
-  }) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; truncated?: boolean; reason?: string }>
   // 全局搜索
   searchFiles: (root: string, query: string) => Promise<SearchResult[]>
 

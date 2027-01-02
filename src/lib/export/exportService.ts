@@ -221,51 +221,6 @@ export async function exportActiveDocument(
       return true
     }
 
-    if (format === 'png') {
-      if (!api?.exportPng) {
-        toast.showToast({ type: 'warning', message: t('export.desktopRequired') })
-        return false
-      }
-      const html = await buildStandaloneHtml(current.content, {
-        title: baseName,
-        themeId: editor.theme,
-        highlightThemeId: editor.highlightTheme,
-        fontId: editor.font,
-        fontSize: editor.fontSize,
-        language: editor.language,
-        docPath: current.isUntitled ? null : current.path,
-        workspaceRoot: ws.root,
-        target: 'png',
-        forceLightTheme: false,
-        readLocalImage,
-        extraRemarkPlugins: pluginRegistry.getRemarkPlugins(),
-        extraRehypePlugins: pluginRegistry.getRehypePlugins(),
-      })
-      const defaultPath = deriveExportDefaultPath(
-        current.path,
-        current.name,
-        ws.root,
-        current.isUntitled,
-        'png',
-      )
-      const res = await api.exportPng({
-        html,
-        defaultPath,
-        title: t('export.dialogTitle', { format: 'PNG' }),
-        width: 860,
-      })
-      if (res.canceled) return false
-      if (!res.ok) throw new Error(res.reason || 'export_failed')
-      toast.showToast({
-        type: res.truncated ? 'warning' : 'success',
-        message: res.truncated
-          ? t('export.pngTruncated')
-          : t('export.success', { format: 'PNG' }),
-        detail: res.filePath,
-      })
-      return true
-    }
-
     return false
   } catch (err) {
     toast.showToast({

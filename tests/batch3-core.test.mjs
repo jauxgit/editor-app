@@ -192,6 +192,7 @@ test('md-syntax plugin example is aligned and .staging is gone', () => {
   assert.equal(tracked.trim(), '');
 
   const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
-  assert.match(readme, /Setup 1\.7\.0\.exe/);
+  assert.match(readme, /MarkEdit\.Setup\.<version>\.exe/);
+  assert.equal(readme.includes('Setup 1.7.0.exe'), false);
   assert.equal(readme.includes('Setup 1.6.0.exe'), false);
 });
