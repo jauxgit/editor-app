@@ -58,7 +58,23 @@ import {
 import { saveActiveTab } from '../../lib/workspaceActions';
 import { useEditorStore } from '../../stores/editorStore';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { CheckIcon, CloseIcon, CopyIcon } from '../Common/Icons';
+import {
+  AlignCenterIcon,
+  AlignLeftIcon,
+  AlignRightIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CopyIcon,
+  TableAddColAfterIcon,
+  TableAddColBeforeIcon,
+  TableAddRowAfterIcon,
+  TableAddRowBeforeIcon,
+  TableDeleteColIcon,
+  TableDeleteRowIcon,
+} from '../Common/Icons';
 import { ContextMenu } from '../ContextMenu';
 import { FormatToolbar } from './FormatToolbar';
 import { useImageHandler } from './ImageDropHandler';
@@ -1388,18 +1404,18 @@ export function MarkdownRichEditor({
 
   const tableActions = editor
     ? [
-        { key: 'row-before', label: '+↑', title: t('table.addRowBefore'), run: () => editor.chain().focus().addRowBefore().run() },
-        { key: 'row-after', label: '+↓', title: t('table.addRowAfter'), run: () => editor.chain().focus().addRowAfter().run() },
-        { key: 'col-before', label: '+←', title: t('table.addColBefore'), run: () => editor.chain().focus().addColumnBefore().run() },
-        { key: 'col-after', label: '+→', title: t('table.addColAfter'), run: () => editor.chain().focus().addColumnAfter().run() },
+        { key: 'row-before', icon: <TableAddRowBeforeIcon size={13} />, title: t('table.addRowBefore'), run: () => editor.chain().focus().addRowBefore().run() },
+        { key: 'row-after', icon: <TableAddRowAfterIcon size={13} />, title: t('table.addRowAfter'), run: () => editor.chain().focus().addRowAfter().run() },
+        { key: 'col-before', icon: <TableAddColBeforeIcon size={13} />, title: t('table.addColBefore'), run: () => editor.chain().focus().addColumnBefore().run() },
+        { key: 'col-after', icon: <TableAddColAfterIcon size={13} />, title: t('table.addColAfter'), run: () => editor.chain().focus().addColumnAfter().run() },
         null,
-        { key: 'align-left', label: '⇤', title: t('table.alignLeft'), run: () => setColumnAlign(editor, 'left') },
-        { key: 'align-center', label: '⇥', title: t('table.alignCenter'), run: () => setColumnAlign(editor, 'center') },
-        { key: 'align-right', label: '↦', title: t('table.alignRight'), run: () => setColumnAlign(editor, 'right') },
+        { key: 'align-left', icon: <AlignLeftIcon size={13} />, title: t('table.alignLeft'), run: () => setColumnAlign(editor, 'left') },
+        { key: 'align-center', icon: <AlignCenterIcon size={13} />, title: t('table.alignCenter'), run: () => setColumnAlign(editor, 'center') },
+        { key: 'align-right', icon: <AlignRightIcon size={13} />, title: t('table.alignRight'), run: () => setColumnAlign(editor, 'right') },
         null,
-        { key: 'del-row', label: '-Row', title: t('table.deleteRow'), run: () => editor.chain().focus().deleteRow().run() },
-        { key: 'del-col', label: '-Col', title: t('table.deleteCol'), run: () => editor.chain().focus().deleteColumn().run() },
-        { key: 'del-table', label: '×', title: t('table.deleteTable'), danger: true, run: () => editor.chain().focus().deleteTable().run() },
+        { key: 'del-row', icon: <TableDeleteRowIcon size={13} />, title: t('table.deleteRow'), run: () => editor.chain().focus().deleteRow().run() },
+        { key: 'del-col', icon: <TableDeleteColIcon size={13} />, title: t('table.deleteCol'), run: () => editor.chain().focus().deleteColumn().run() },
+        { key: 'del-table', icon: <CloseIcon size={10} />, title: t('table.deleteTable'), danger: true, run: () => editor.chain().focus().deleteTable().run() },
       ]
     : [];
 
@@ -1469,7 +1485,7 @@ export function MarkdownRichEditor({
                     onClick={act.run}
                     className="wysiwyg-table-btn"
                   >
-                    {act.label}
+                    {act.icon}
                   </button>
                 ),
               )}
@@ -1500,13 +1516,13 @@ export function MarkdownRichEditor({
         {activeInsertPrompt && (
           <div
             ref={insertPromptRef}
-            className="fixed z-[110] flex items-center gap-1 px-1.5 py-1 rounded-xl border"
+            className="fixed z-[110] flex items-center gap-1 p-1 rounded-[var(--radius-sheet)] border"
             style={{
               left: activeInsertPrompt.left,
               top: activeInsertPrompt.top,
               background: 'var(--bg-elevated)',
-              borderColor: 'var(--border)',
-              boxShadow: '0 12px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.1)',
+              borderColor: 'var(--border-hairline)',
+              boxShadow: 'var(--shadow-float)',
             }}
           >
             <input
@@ -1535,7 +1551,7 @@ export function MarkdownRichEditor({
                   ? t('insert.linkAriaLabel')
                   : t('insert.imageAriaLabel')
               }
-              className="w-56 px-2 py-1 rounded-md text-xs outline-none border"
+              className="w-56 px-2 py-1 rounded-[var(--radius-micro)] text-xs outline-none border"
               style={{
                 background: 'var(--bg-base)',
                 color: 'var(--text-primary)',
@@ -1548,10 +1564,10 @@ export function MarkdownRichEditor({
               onClick={confirmInsertPrompt}
               title={t('insert.confirm')}
               aria-label={t('insert.confirm')}
-              className="flex items-center justify-center w-6 h-6 rounded-md text-xs font-medium transition-colors"
+              className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors"
               style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
             >
-              ✓
+              <CheckIcon size={12} />
             </button>
             <button
               type="button"
@@ -1562,26 +1578,26 @@ export function MarkdownRichEditor({
               }}
               title={t('insert.cancel')}
               aria-label={t('insert.cancel')}
-              className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors hover:bg-[var(--bg-hover)]"
+              className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
               style={{ color: 'var(--text-secondary)' }}
             >
-              ✕
+              <CloseIcon size={10} />
             </button>
           </div>
         )}
 
         {findOpen && (
           <div className="wysiwyg-find-bar">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 title={t('find.toggleReplace')}
                 aria-label={t('find.toggleReplace')}
                 onClick={() => setShowReplace((prev) => !prev)}
-                className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                {showReplace ? '▾' : '▸'}
+                <ChevronDownIcon size={12} rotated={!showReplace} />
               </button>
               <input
                 ref={findInputRef}
@@ -1602,10 +1618,10 @@ export function MarkdownRichEditor({
                 }}
                 placeholder={t('find.placeholder')}
                 aria-label={t('find.placeholder')}
-                className="flex-1 min-w-0 px-2 py-1 text-xs rounded-md border outline-none"
+                className="flex-1 min-w-0 px-2 py-1 text-xs rounded-[var(--radius-micro)] border outline-none"
                 style={{
                   background: 'var(--bg-base)',
-                  borderColor: 'var(--border)',
+                  borderColor: 'var(--border-hairline)',
                   color: 'var(--text-primary)',
                 }}
               />
@@ -1618,9 +1634,9 @@ export function MarkdownRichEditor({
                 aria-label={t('find.previous')}
                 disabled={findMatches.length === 0}
                 onClick={() => stepFindMatch(-1)}
-                className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-35"
               >
-                ↑
+                <ArrowUpIcon size={12} />
               </button>
               <button
                 type="button"
@@ -1628,16 +1644,16 @@ export function MarkdownRichEditor({
                 aria-label={t('find.next')}
                 disabled={findMatches.length === 0}
                 onClick={() => stepFindMatch(1)}
-                className="flex items-center justify-center w-6 h-6 rounded-md text-xs transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-35"
               >
-                ↓
+                <ArrowDownIcon size={12} />
               </button>
               <button
                 type="button"
                 title={t('find.close')}
                 aria-label={t('find.close')}
                 onClick={closeFindBar}
-                className="flex items-center justify-center w-6 h-6 rounded-md transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <CloseIcon size={10} />
@@ -1661,10 +1677,10 @@ export function MarkdownRichEditor({
                   }}
                   placeholder={t('find.replacePlaceholder')}
                   aria-label={t('find.replacePlaceholder')}
-                  className="flex-1 min-w-0 px-2 py-1 text-xs rounded-md border outline-none"
+                  className="flex-1 min-w-0 px-2 py-1 text-xs rounded-[var(--radius-micro)] border outline-none"
                   style={{
                     background: 'var(--bg-base)',
-                    borderColor: 'var(--border)',
+                    borderColor: 'var(--border-hairline)',
                     color: 'var(--text-primary)',
                   }}
                 />
@@ -1672,8 +1688,8 @@ export function MarkdownRichEditor({
                   type="button"
                   disabled={findMatches.length === 0}
                   onClick={replaceCurrentMatch}
-                  className="px-2 py-1 rounded-md text-xs font-medium shrink-0 transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-35"
-                  style={{ border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+                  className="px-2 py-1 rounded-[var(--radius-micro)] text-xs font-medium shrink-0 transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                  style={{ border: '1px solid var(--border-hairline)', color: 'var(--text-primary)' }}
                 >
                   {t('find.replaceOne')}
                 </button>
@@ -1681,7 +1697,7 @@ export function MarkdownRichEditor({
                   type="button"
                   disabled={findMatches.length === 0}
                   onClick={replaceAllMatches}
-                  className="px-2 py-1 rounded-md text-xs font-medium shrink-0 transition-colors enabled:hover:opacity-90 disabled:opacity-35"
+                  className="px-2 py-1 rounded-[var(--radius-micro)] text-xs font-medium shrink-0 transition-colors enabled:hover:opacity-90 disabled:opacity-35"
                   style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
                 >
                   {t('find.replaceAll')}

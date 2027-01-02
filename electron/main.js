@@ -547,8 +547,8 @@ function createWindow() {
     icon: join(electronDir, '..', 'build', 'icon.png'),
     // 避免部分机器上「先出白窗再等渲染」：等 ready-to-show 再 show
     show: false,
-    // 与默认主题 Ember / warm-light 的 --bg-app 一致，减少闪白
-    backgroundColor: '#e6dfd2',
+    // 与默认主题 Crisp Studio / studio-light 的 --bg-app 一致，减少闪白
+    backgroundColor: '#f1f2f4',
     webPreferences: {
       preload: join(electronDir, 'preload.cjs'),
       contextIsolation: true,

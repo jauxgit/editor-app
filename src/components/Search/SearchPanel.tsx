@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../../lib/i18n'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import type { SearchResult } from '../../types/electron'
+import { CloseIcon, SearchIcon } from '../Common/Icons'
 
 interface Props {
   isOpen?: boolean
@@ -116,73 +117,47 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
 
   return (
     <div
-      className="h-full min-h-0 w-full border-l overflow-hidden flex flex-col"
+      className="h-full min-h-0 w-full rounded-[var(--radius-sheet)] border overflow-hidden flex flex-col"
       style={{
-        borderColor: 'var(--border)',
-        background: 'var(--bg-surface)',
+        borderColor: 'var(--border-hairline)',
+        background: 'var(--bg-elevated)',
         color: 'var(--text-secondary)',
+        boxShadow: 'var(--shadow-xs)',
       }}
     >
       {/* Header */}
       <div
-        className="flex items-center justify-between px-4 py-3 border-b shrink-0"
-        style={{ borderColor: 'var(--border)' }}
+        className="flex items-center justify-between px-3.5 py-2.5 shrink-0"
       >
-        <div className="flex items-center gap-2">
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            style={{ color: 'var(--accent)' }}
-          >
-            <circle cx="7" cy="7" r="4" />
-            <line x1="10" y1="10" x2="14" y2="14" />
-          </svg>
-          <span className="micro-label">{t('search.title')}</span>
-        </div>
+        <span className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+          {t('search.title')}
+        </span>
         {onClose && (
           <button
+            type="button"
             onClick={onClose}
-            className="flex items-center justify-center w-5 h-5 rounded transition-colors"
+            aria-label={t('find.close')}
+            className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             style={{ color: 'var(--text-dim)' }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
           >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <line x1="2" y1="2" x2="8" y2="8" />
-              <line x1="8" y1="2" x2="2" y2="8" />
-            </svg>
+            <CloseIcon size={10} />
           </button>
         )}
       </div>
 
       {/* Search input */}
-      <div className="px-3 py-2.5 border-b shrink-0" style={{ borderColor: 'var(--border)' }}>
+      <div className="px-3 pb-2.5 border-b shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
         <div
-          className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors"
+          className="flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-control)] text-xs transition-colors"
           style={{
             background: 'var(--bg-base)',
-            border: '1px solid var(--border)',
+            border: '1px solid var(--border-hairline)',
             color: 'var(--text-primary)',
           }}
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            style={{ color: 'var(--text-dim)', opacity: 0.6 }}
-          >
-            <circle cx="7" cy="7" r="4" />
-            <line x1="10" y1="10" x2="14" y2="14" />
-          </svg>
+          <span style={{ color: 'var(--text-dim)' }}>
+            <SearchIcon size={12} />
+          </span>
           <input
             ref={inputRef}
             type="text"
@@ -198,6 +173,7 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
           />
           {query && (
             <button
+              type="button"
               onClick={() => {
                 requestIdRef.current += 1
                 setQuery('')
@@ -206,15 +182,11 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
                 setSearching(false)
                 inputRef.current?.focus()
               }}
-              className="flex items-center justify-center w-4 h-4 rounded transition-colors"
+              aria-label={t('cmdPalette.clearSearch')}
+              className="flex items-center justify-center w-4 h-4 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)]"
               style={{ color: 'var(--text-dim)' }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-              onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
             >
-              <svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <line x1="2" y1="2" x2="8" y2="8" />
-                <line x1="8" y1="2" x2="2" y2="8" />
-              </svg>
+              <CloseIcon size={8} />
             </button>
           )}
         </div>
@@ -222,46 +194,28 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
 
       {/* Results — min-h-0 is required so flex-1 can shrink and overflow-y scrolls */}
       <div
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain py-0.5"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain py-1"
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {!root ? (
           <div className="px-4 py-10 text-center text-xs" style={{ color: 'var(--text-dim)' }}>
-            <svg
-              width="20" height="20" viewBox="0 0 16 16" fill="none"
-              stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"
-              className="mx-auto mb-2" style={{ opacity: 0.3 }}
-            >
-              <path d="M14 8v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h4" />
-              <polyline points="10,2 14,2 14,6" />
-              <line x1="8" y1="8" x2="14" y2="2" />
-            </svg>
             <div>{t('search.noFolder')}</div>
           </div>
         ) : searching ? (
           <div className="px-4 py-10 text-center text-xs" style={{ color: 'var(--text-dim)' }}>
-            <div className="animate-spin mb-2" style={{ width: 16, height: 16, border: '2px solid var(--border)', borderTopColor: 'var(--accent)', borderRadius: '50%', margin: '0 auto' }} />
+            <div className="animate-spin mb-2" style={{ width: 16, height: 16, border: '2px solid var(--border-hairline)', borderTopColor: 'var(--accent)', borderRadius: '50%', margin: '0 auto' }} />
             <div>{t('search.searching')}</div>
           </div>
         ) : searched && results.length === 0 ? (
           <div className="px-4 py-10 text-center text-xs" style={{ color: 'var(--text-dim)' }}>
-            <svg
-              width="20" height="20" viewBox="0 0 16 16" fill="none"
-              stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"
-              className="mx-auto mb-2" style={{ opacity: 0.3 }}
-            >
-              <circle cx="7" cy="7" r="4" />
-              <line x1="10" y1="10" x2="14" y2="14" />
-              <line x1="4" y1="7" x2="10" y2="7" />
-            </svg>
             <div>{t('search.noResults')}</div>
           </div>
         ) : (
           <div className="min-w-0">
             {results.length > 0 && (
               <div
-                className="px-4 py-1.5 text-[10px] font-medium uppercase tracking-wider sticky top-0 z-[1]"
-                style={{ color: 'var(--text-dim)', background: 'var(--bg-surface)' }}
+                className="px-3.5 py-1.5 text-[11px] font-medium sticky top-0 z-[1] tabular-nums"
+                style={{ color: 'var(--text-dim)', background: 'var(--bg-elevated)' }}
               >
                 {t('search.resultsCount', { n: results.length })}
               </div>
@@ -274,22 +228,19 @@ export function SearchPanel({ isOpen = true, onClose }: Props) {
               return (
                 <div
                   key={`${result.path}:${result.line}:${i}`}
-                  className="group flex flex-col gap-0.5 px-4 py-1.5 cursor-pointer select-none transition-all duration-100 text-xs min-w-0"
+                  className="group flex flex-col gap-0.5 mx-1.5 px-2.5 py-1.5 rounded-[var(--radius-control)] cursor-pointer select-none transition-colors duration-100 text-xs min-w-0 hover:bg-[var(--bg-hover)]"
                   style={{ color: 'var(--text-secondary)' }}
                   onClick={() => handleResultClick(result)}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)' }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="shrink-0 font-mono text-[10px] px-1.5 py-px rounded font-medium"
-                      style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}>
-                      {result.line}
-                    </span>
+                  <div className="flex items-center justify-between gap-2 min-w-0">
                     <span className="truncate font-medium min-w-0" style={{ color: 'var(--text-primary)' }}>
                       {fileName}
                     </span>
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-dim)' }}>
+                      :{result.line}
+                    </span>
                   </div>
-                  <div className="truncate pl-7 text-[11px] min-w-0" style={{ color: 'var(--text-dim)' }} title={result.content}>
+                  <div className="truncate text-[11px] min-w-0" style={{ color: 'var(--text-dim)' }} title={result.content}>
                     <span className="truncate">{dirPath}</span>
                     <span className="mx-1 opacity-40">/</span>
                     <span className="font-mono">{result.content.slice(0, 120)}</span>

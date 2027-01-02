@@ -47,8 +47,8 @@ export function Modal({
   ariaLabel,
   align = 'center',
   maxWidthClass = 'max-w-lg',
-  panelClassName = 'rounded-2xl',
-  backdropColor = 'rgba(10,8,5,0.5)',
+  panelClassName = 'rounded-[var(--radius-modal)]',
+  backdropColor = 'var(--backdrop)',
   panelStyle,
   initialFocusRef,
   onKeyDown,
@@ -164,9 +164,9 @@ export function Modal({
         }`}
         style={{
           background: 'var(--bg-elevated)',
-          borderColor: 'var(--border)',
+          borderColor: 'var(--border-hairline)',
           color: 'var(--text-primary)',
-          boxShadow: '0 24px 64px rgba(0,0,0,0.35), 0 4px 16px rgba(0,0,0,0.12)',
+          boxShadow: 'var(--shadow-modal)',
           transform: visible ? 'translateY(0) scale(1)' : hiddenTransform,
           opacity: visible ? 1 : 0,
           ...panelStyle,
@@ -186,7 +186,7 @@ export function ModalCloseButton({ onClick, ariaLabel }: { onClick: () => void; 
       type="button"
       aria-label={ariaLabel}
       onClick={onClick}
-      className="flex items-center justify-center w-6 h-6 rounded transition-colors hover:bg-[var(--bg-hover)]"
+      className="flex items-center justify-center w-6 h-6 rounded-[var(--radius-micro)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       style={{ color: 'var(--text-dim)' }}
     >
       <svg

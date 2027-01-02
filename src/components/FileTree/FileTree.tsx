@@ -19,7 +19,11 @@ import { ContextMenu, type ContextMenuItem } from '../ContextMenu/index'
 
 const TEXT_EXT_RE = /\.(md|markdown|txt)$/i
 const HEADER_BTN_CLASS =
-  'flex h-6 w-6 items-center justify-center rounded transition-colors enabled:hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:cursor-not-allowed'
+  'flex h-6 w-6 items-center justify-center rounded-[var(--radius-micro)] transition-colors enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-35 disabled:cursor-not-allowed'
+
+function basename(path: string): string {
+  return path.split(/[/\\]/).filter(Boolean).pop() || path
+}
 
 function pathKey(path: string): string {
   const normalized = normalizePath(path)
@@ -100,15 +104,56 @@ function InlineNameInput({
   )
 }
 
+function TreeIndentGuides({ guides }: { guides: boolean[] }) {
+  if (guides.length === 0) return null
+  return (
+    <>
+      {guides.map((hasNext, idx) => {
+        const isSelfLevel = idx === guides.length - 1
+        return (
+          <span key={idx} className="relative shrink-0 w-3.5 self-stretch">
+            {isSelfLevel ? (
+              hasNext ? (
+                <>
+                  <span
+                    className="absolute left-[7px] top-0 bottom-0 w-px"
+                    style={{ background: 'var(--border-subtle)' }}
+                  />
+                  <span
+                    className="absolute left-[8px] top-[13px] w-[7px] h-px"
+                    style={{ background: 'var(--border-subtle)' }}
+                  />
+                </>
+              ) : (
+                <span
+                  className="absolute left-[7px] top-0 w-2 h-[14px] rounded-bl-[5px] border-l border-b"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                />
+              )
+            ) : (
+              hasNext && (
+                <span
+                  className="absolute left-[7px] top-0 bottom-0 w-px"
+                  style={{ background: 'var(--border-subtle)' }}
+                />
+              )
+            )}
+          </span>
+        )
+      })}
+    </>
+  )
+}
+
 function CreateFileInput({
-  depth,
+  guides,
   value,
   onChange,
   onConfirm,
   onCancel,
   placeholder,
 }: {
-  depth: number
+  guides: boolean[]
   value: string
   onChange: (v: string) => void
   onConfirm: () => void
@@ -117,11 +162,11 @@ function CreateFileInput({
 }) {
   return (
     <div
-      className="flex items-center gap-2 pr-3 py-1"
-      style={{ paddingLeft: `${12 + depth * 16}px` }}
+      className="flex items-center gap-1.5 mx-1.5 px-2 h-7"
       onClick={e => e.stopPropagation()}
     >
-      <span className="shrink-0 w-4" />
+      <TreeIndentGuides guides={guides} />
+      <span className="shrink-0 w-3.5" />
       <FileTypeIcon name="new.md" isDirectory={false} />
       <InlineNameInput
         value={value}
@@ -161,7 +206,7 @@ interface TreeState {
 
 interface TreeNodeRowProps {
   entry: FileEntry
-  paddingLeft: number
+  guides: boolean[]
   isActive: boolean
   isExpanded: boolean
   isLoading: boolean
@@ -172,7 +217,7 @@ interface TreeNodeRowProps {
 /** 单行文件树节点，使用 React.memo 隔离无关节点重渲染 */
 const TreeNodeRow = memo(function TreeNodeRow({
   entry,
-  paddingLeft,
+  guides,
   isActive,
   isExpanded,
   isLoading,
@@ -216,15 +261,15 @@ const TreeNodeRow = memo(function TreeNodeRow({
 
   return (
     <div
-      className={`group flex items-center gap-2 pr-3 py-[5px] cursor-pointer select-none transition-all duration-100 ${
-        isActive ? '' : 'hover:bg-[var(--bg-hover)]'
+      className={`group flex items-center gap-1.5 mx-1.5 px-2 h-7 rounded-[var(--radius-control)] cursor-pointer select-none transition-all duration-100 border ${
+        isActive ? '' : 'border-transparent hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
       }`}
       data-tree-active={isActive ? 'true' : undefined}
       style={{
-        paddingLeft: `${paddingLeft}px`,
-        background: isActive ? 'var(--accent-muted)' : 'transparent',
-        color: isActive ? 'var(--accent-ink)' : 'var(--text-secondary)',
-        borderLeft: isActive ? '2px solid var(--accent)' : '2px solid transparent',
+        background: isActive ? 'var(--bg-elevated)' : 'transparent',
+        color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
+        borderColor: isActive ? 'var(--border-hairline)' : 'transparent',
+        boxShadow: isActive ? 'var(--shadow-xs)' : 'none',
         fontWeight: isActive ? 500 : 400,
       }}
       onDoubleClick={entry.isDirectory ? undefined : startRename}
@@ -235,11 +280,13 @@ const TreeNodeRow = memo(function TreeNodeRow({
       }}
       onContextMenu={e => actions.onContextMenu(e, entry)}
     >
-      <span className="shrink-0 w-4 flex justify-center" style={{ color: 'var(--text-dim)' }}>
+      <TreeIndentGuides guides={guides} />
+
+      <span className="shrink-0 w-3.5 flex justify-center" style={{ color: 'var(--text-dim)' }}>
         {entry.isDirectory && (isLoading ? <SpinnerIcon /> : <ChevronIcon expanded={isExpanded} />)}
       </span>
 
-      <FileTypeIcon name={entry.name} isDirectory={entry.isDirectory} />
+      <FileTypeIcon name={entry.name} isDirectory={entry.isDirectory} active={isActive} />
 
       {renaming ? (
         <InlineNameInput
@@ -257,8 +304,8 @@ const TreeNodeRow = memo(function TreeNodeRow({
       {entry.isDirectory && !renaming && (
         <button
           type="button"
-          className="ml-auto flex h-5 w-5 items-center justify-center rounded opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0"
-          style={{ color: 'var(--accent)' }}
+          className="ml-auto flex h-5 w-5 items-center justify-center rounded-[var(--radius-micro)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+          style={{ color: 'var(--text-dim)' }}
           onClick={e => {
             e.stopPropagation()
             actions.onAddFile(entry)
@@ -275,12 +322,12 @@ const TreeNodeRow = memo(function TreeNodeRow({
 
 function TreeNode({
   entry,
-  depth,
+  guides,
   state,
   actions,
 }: {
   entry: FileEntry
-  depth: number
+  guides: boolean[]
   state: TreeState
   actions: TreeActions
 }) {
@@ -290,7 +337,6 @@ function TreeNode({
   const children = state.childrenMap[key]
   const isActive = !!state.activeTabPath && pathKeyEq(entry.path, state.activeTabPath)
   const isCreatingHere = !!state.creatingIn && pathKeyEq(state.creatingIn, entry.path)
-  const paddingLeft = 12 + depth * 16
 
   useEffect(() => {
     if (!entry.isDirectory || !isExpanded) return
@@ -302,7 +348,7 @@ function TreeNode({
     <>
       <TreeNodeRow
         entry={entry}
-        paddingLeft={paddingLeft}
+        guides={guides}
         isActive={isActive}
         isExpanded={isExpanded}
         isLoading={isLoading}
@@ -314,7 +360,7 @@ function TreeNode({
         <div>
           {isCreatingHere && (
             <CreateFileInput
-              depth={depth + 1}
+              guides={[...guides, Boolean(children && children.length > 0)]}
               value={state.createValue}
               onChange={actions.onCreateValueChange}
               onConfirm={actions.onConfirmCreate}
@@ -324,14 +370,21 @@ function TreeNode({
           )}
           {children === undefined || isLoading ? (
             <div
-              className="text-[10px] py-1"
-              style={{ paddingLeft: `${paddingLeft + 20}px`, color: 'var(--text-dim)' }}
+              className="flex items-center gap-1.5 mx-1.5 px-2 h-6 text-[11px]"
+              style={{ color: 'var(--text-dim)' }}
             >
-              …
+              <TreeIndentGuides guides={[...guides, false]} />
+              <span className="pl-5">…</span>
             </div>
           ) : (
-            children.map(child => (
-              <TreeNode key={child.path} entry={child} depth={depth + 1} state={state} actions={actions} />
+            children.map((child, idx) => (
+              <TreeNode
+                key={child.path}
+                entry={child}
+                guides={[...guides, idx < children.length - 1]}
+                state={state}
+                actions={actions}
+              />
             ))
           )}
         </div>
@@ -744,10 +797,16 @@ export function FileTree() {
   ]
 
   return (
-    <div className="h-full min-h-0 flex flex-col text-sm" style={{ background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
-      <div className="flex items-center justify-between px-4 py-3 border-b select-none shrink-0" style={{ borderColor: 'var(--border)' }}>
-        <span className="micro-label">{t('fileTree.title')}</span>
-        <div className="flex items-center gap-1">
+    <div className="h-full min-h-0 flex flex-col text-sm" style={{ background: 'transparent', color: 'var(--text-secondary)' }}>
+      <div className="flex items-center justify-between px-3 py-1.5 select-none shrink-0">
+        <span
+          className="text-[11.5px] font-medium truncate min-w-0"
+          style={{ color: root ? 'var(--text-secondary)' : 'var(--text-dim)' }}
+          title={root || undefined}
+        >
+          {root ? basename(root) : t('fileTree.title')}
+        </span>
+        <div className="flex items-center gap-0.5 shrink-0">
           {headerActions.map((btn) => (
             <button
               key={btn.key}
@@ -765,7 +824,7 @@ export function FileTree() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-0.5">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-0.5 space-y-px">
         {entries.length === 0 && !(creatingIn && root && pathKeyEq(creatingIn, root)) && (
           <div className="px-4 py-10 text-center" style={{ color: 'var(--text-dim)' }}>
             <EmptyBookIcon />
@@ -774,7 +833,7 @@ export function FileTree() {
         )}
         {creatingIn && root && pathKeyEq(creatingIn, root) && (
           <CreateFileInput
-            depth={0}
+            guides={[]}
             value={createValue}
             onChange={setCreateValue}
             onConfirm={handleConfirmCreate}
@@ -783,7 +842,7 @@ export function FileTree() {
           />
         )}
         {entries.map(entry => (
-          <TreeNode key={entry.path} entry={entry} depth={0} state={treeState} actions={treeActions} />
+          <TreeNode key={entry.path} entry={entry} guides={[]} state={treeState} actions={treeActions} />
         ))}
         {ctxMenu && (
           <ContextMenu

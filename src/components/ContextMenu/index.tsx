@@ -70,33 +70,32 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
   return (
     <div
       ref={ref}
-      className="fixed z-[100] w-44 max-h-[calc(100vh-16px)] overflow-y-auto py-1.5 rounded-lg border shadow-lg transition-all duration-150"
+      className="fixed z-[100] w-48 max-h-[calc(100vh-16px)] overflow-y-auto p-1 rounded-[var(--radius-sheet)] border transition-all duration-150"
       style={{
         left: pos.left,
         top: pos.top,
-        background: 'var(--bg-elevated, #2f2a24)',
-        borderColor: 'var(--border, #3d3730)',
-        transform: visible ? 'scale(1) translateY(0)' : 'scale(0.96) translateY(-4px)',
+        background: 'var(--bg-elevated)',
+        borderColor: 'var(--border-hairline)',
+        boxShadow: 'var(--shadow-float)',
+        transform: visible ? 'scale(1) translateY(0)' : 'scale(0.97) translateY(-3px)',
         opacity: visible ? 1 : 0,
         transformOrigin: 'top left',
       }}
     >
       {items.map(item =>
         item.divider ? (
-          <div key={item.id} className="mx-2 my-1 border-t" style={{ borderColor: 'var(--border)' }} />
+          <div key={item.id} className="mx-1.5 my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
         ) : (
           <button
             key={item.id}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => { item.action?.(); onClose() }}
-            className="w-full flex items-center justify-between px-3 py-1.5 text-left text-xs transition-colors duration-75"
+            className="w-full flex items-center justify-between px-2.5 py-1.5 text-left text-xs rounded-[var(--radius-micro)] transition-colors duration-75 hover:bg-[var(--bg-hover)]"
             style={{ color: 'var(--text-primary)' }}
-            onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-muted)'; e.currentTarget.style.color = 'var(--accent)' }}
-            onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-primary)' }}
           >
             <span>{item.label}</span>
             {item.shortcut && (
-              <span className="ml-4" style={{ color: 'var(--text-dim)' }}>{formatShortcut(item.shortcut)}</span>
+              <span className="ml-4 font-mono text-[11px]" style={{ color: 'var(--text-dim)' }}>{formatShortcut(item.shortcut)}</span>
             )}
           </button>
         )
