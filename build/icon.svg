@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- Anodized obsidian studio tile -->
+    <linearGradient id="bgA" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222733"/>
+      <stop offset="55%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#0D1016"/>
+    </linearGradient>
+    <linearGradient id="rimA" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="32%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="sheenA" cx="50%" cy="16%" r="65%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Crisp bright porcelain ribbon face -->
+    <linearGradient id="porcelainA" x1="256" y1="264" x2="520" y2="756" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E6EBF3"/>
+    </linearGradient>
+    <!-- Subtle cool underside shadow for folded paper feel -->
+    <linearGradient id="foldShadeA" x1="480" y1="610" x2="710" y2="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#AEBCD0"/>
+      <stop offset="50%" stop-color="#D7E0EE"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+    <!-- Signature cobalt editing cursor bar -->
+    <linearGradient id="cobaltA" x1="716" y1="484" x2="716" y2="756" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="48%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <filter id="shadowA" x="150" y="180" width="730" height="690" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="24" stdDeviation="24" flood-color="#000000" flood-opacity="0.48"/>
+    </filter>
+  </defs>
+
+  <!-- Squircle container (transparent outside) -->
+  <rect x="64" y="64" width="896" height="896" rx="204" fill="url(#bgA)"/>
+  <rect x="64" y="64" width="896" height="896" rx="204" fill="url(#sheenA)"/>
+  <rect x="68" y="68" width="888" height="888" rx="200" stroke="url(#rimA)" stroke-width="8"/>
+
+  <!-- Mathematically clean folded ribbon M + breathing cobalt cursor bar -->
+  <g filter="url(#shadowA)">
+    <!-- Right ascending fold (origami back plane) -->
+    <path d="M512 630C498 630 486 623 478 611L454 574L634 290C643 276 658 268 674 268H724C748 268 768 288 768 312V412C768 432 752 448 732 448H700C680 448 664 432 664 412V410L546 611C538 623 526 630 512 630Z" fill="url(#foldShadeA)"/>
+
+    <!-- Left pillar + descending diagonal ribbon (crisp foreground layer) -->
+    <path d="M256 724V312C256 288 276 268 300 268H350C366 268 381 276 390 290L554 548L522 598C512 613 490 613 480 598L360 416V724C360 742 346 756 328 756H288C270 756 256 742 256 724Z" fill="url(#porcelainA)"/>
+
+    <!-- Cobalt signature right pillar (crisp 36px negative-space breath below upper fold) -->
+    <rect x="664" y="484" width="104" height="272" rx="34" fill="url(#cobaltA)"/>
+  </g>
+</svg>
