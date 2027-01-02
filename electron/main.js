@@ -1858,6 +1858,24 @@ function destroyWriteStream(stream) {
   });
 }
 
+const TRANSIENT_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+async function renameWithRetry(fromPath, toPath, maxAttempts = 5) {
+  let delayMs = 100;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await rename(fromPath, toPath);
+      return;
+    } catch (err) {
+      if (!TRANSIENT_RENAME_CODES.has(err?.code) || attempt === maxAttempts) {
+        throw err;
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, delayMs));
+      delayMs *= 2;
+    }
+  }
+}
+
 // 走 Chromium 原生网络栈（自动继承系统代理），redirect: 'manual' 下逐跳同步校验并跟随。
 // Electron 要求 followRedirect() 必须在 redirect 事件内同步调用，否则重定向会被取消。
 function downloadAllowedRelease(initialUrl, { partPath, filePath, sendProgress }) {
@@ -1926,8 +1944,8 @@ function downloadAllowedRelease(initialUrl, { partPath, filePath, sendProgress }
       try {
         await endWriteStream(stream);
         stream = null;
-        // 完整写入后原子替换目标文件（不预先删除旧文件）
-        await rename(partPath, filePath);
+        // 完整写入后原子替换目标文件（不预先删除旧文件）；Windows 下遇杀软短暂占用时退避重试
+        await renameWithRetry(partPath, filePath);
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err), err);
         return;
@@ -2048,7 +2066,10 @@ function downloadAllowedRelease(initialUrl, { partPath, filePath, sendProgress }
         if (typeof incoming.pause === 'function') incoming.pause();
         // 串行写入，保证分片顺序并避免并发 write 交错
         writeChain = writeChain
-          .then(() => writeStreamChunk(stream, buf))
+          .then(() => {
+            if (settled || !stream) return;
+            return writeStreamChunk(stream, buf);
+          })
           .then(() => {
             if (!settled && typeof incoming.resume === 'function') incoming.resume();
           })
@@ -2073,9 +2094,10 @@ function downloadAllowedRelease(initialUrl, { partPath, filePath, sendProgress }
       fail('download_aborted');
     });
 
-    request.on('close', () => {
-      if (!settled && !response) fail('download_failed');
-    });
+    // 注意：Electron 的 ClientRequest 继承自 Writable({ autoDestroy: true })，
+    // 无请求体的 GET 在 request.end() 结束后会立即触发可写流的 close 事件，
+    // 远早于服务器返回 redirect/response，不能把 request 的 close 当作下载失败。
+    // 网络故障由 request.on('error') 捕获，卡死由 idleTimer 兜底。
 
     armIdleTimer();
     request.end();

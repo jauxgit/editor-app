@@ -19,6 +19,7 @@ export function AboutDialog({ isOpen, onClose }: Props) {
   const latestVersion = useUpdateStore((s) => s.latestVersion);
   const progress = useUpdateStore((s) => s.progress);
   const assets = useUpdateStore((s) => s.assets);
+  const error = useUpdateStore((s) => s.error);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
   const startDownload = useUpdateStore((s) => s.startDownload);
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
@@ -110,6 +111,15 @@ export function AboutDialog({ isOpen, onClose }: Props) {
             <div className="text-center text-xs" style={{ color: 'var(--text-dim)' }}>
               {t('about.checkFailed')}
             </div>
+            {error && (
+              <div
+                className="text-center text-[11px] font-mono break-words line-clamp-2"
+                style={{ color: 'var(--text-dim)' }}
+                title={error}
+              >
+                {error}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
