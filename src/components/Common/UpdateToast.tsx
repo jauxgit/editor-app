@@ -7,6 +7,7 @@ export function UpdateToast() {
   const status = useUpdateStore((s) => s.status)
   const latestVersion = useUpdateStore((s) => s.latestVersion)
   const progress = useUpdateStore((s) => s.progress)
+  const assets = useUpdateStore((s) => s.assets)
   const startDownload = useUpdateStore((s) => s.startDownload)
   const installAndRestart = useUpdateStore((s) => s.installAndRestart)
   const dismissPrompt = useUpdateStore((s) => s.dismissPrompt)
@@ -149,11 +150,13 @@ export function UpdateToast() {
                 </div>
                 <div className="mt-2.5 flex gap-2">
                   <button
-                    onClick={() => void checkForUpdates({ silent: false })}
+                    onClick={() =>
+                      void (assets.length > 0 ? startDownload() : checkForUpdates({ silent: false }))
+                    }
                     className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium transition-colors"
                     style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
                   >
-                    {t('about.checkUpdate')}
+                    {assets.length > 0 ? t('toast.updateDownload') : t('about.checkUpdate')}
                   </button>
                   <button
                     onClick={dismissPrompt}
