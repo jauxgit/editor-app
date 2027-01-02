@@ -12,6 +12,7 @@ export function UpdateToast() {
   const startDownload = useUpdateStore((s) => s.startDownload)
   const installAndRestart = useUpdateStore((s) => s.installAndRestart)
   const dismissPrompt = useUpdateStore((s) => s.dismissPrompt)
+  const openNotesModal = useUpdateStore((s) => s.openNotesModal)
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates)
 
   if (!showPrompt) return null
@@ -73,7 +74,7 @@ export function UpdateToast() {
                 <div className="mt-0.5 text-xs leading-4" style={{ color: 'var(--text-dim)' }}>
                   {t('toast.updateAvailableDetail')}
                 </div>
-                <div className="mt-2.5 flex gap-2">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
                     onClick={() => void startDownload()}
                     className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium transition-colors"
@@ -83,6 +84,15 @@ export function UpdateToast() {
                   >
                     {t('toast.updateDownload')}
                   </button>
+                  {latestVersion && (
+                    <button
+                      onClick={openNotesModal}
+                      className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                    >
+                      {t('toast.updateDetails')}
+                    </button>
+                  )}
                   <button
                     onClick={dismissPrompt}
                     className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
@@ -96,8 +106,19 @@ export function UpdateToast() {
 
             {status === 'downloading' && (
               <>
-                <div className="text-sm font-medium leading-5">
-                  {t('toast.updateDownloading', { percent: progress })}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-medium leading-5 truncate">
+                    {t('toast.updateDownloading', { percent: progress })}
+                  </div>
+                  {latestVersion && (
+                    <button
+                      onClick={openNotesModal}
+                      className="shrink-0 rounded-[var(--radius-micro)] px-2 py-0.5 text-[11px] font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
+                    >
+                      {t('toast.updateDetails')}
+                    </button>
+                  )}
                 </div>
                 <div className="mt-2 flex items-center gap-2">
                   <div
@@ -122,7 +143,7 @@ export function UpdateToast() {
                 <div className="mt-0.5 text-xs leading-4" style={{ color: 'var(--text-dim)' }}>
                   {t('toast.updateReadyDetail', { version: latestVersion })}
                 </div>
-                <div className="mt-2.5 flex gap-2">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
                     onClick={() => void installAndRestart()}
                     className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium transition-colors"
@@ -132,6 +153,15 @@ export function UpdateToast() {
                   >
                     {t('toast.updateRestart')}
                   </button>
+                  {latestVersion && (
+                    <button
+                      onClick={openNotesModal}
+                      className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                    >
+                      {t('toast.updateDetails')}
+                    </button>
+                  )}
                   <button
                     onClick={dismissPrompt}
                     className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
@@ -158,7 +188,7 @@ export function UpdateToast() {
                     {error}
                   </div>
                 )}
-                <div className="mt-2.5 flex gap-2">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
                     onClick={() =>
                       void (assets.length > 0 ? startDownload() : checkForUpdates({ silent: false }))
@@ -168,6 +198,15 @@ export function UpdateToast() {
                   >
                     {assets.length > 0 ? t('toast.updateDownload') : t('about.checkUpdate')}
                   </button>
+                  {latestVersion && (
+                    <button
+                      onClick={openNotesModal}
+                      className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                      style={{ background: 'var(--bg-base)', borderColor: 'var(--border-hairline)', color: 'var(--text-primary)' }}
+                    >
+                      {t('toast.updateDetails')}
+                    </button>
+                  )}
                   <button
                     onClick={dismissPrompt}
                     className="rounded-[var(--radius-micro)] px-2.5 py-1 text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"

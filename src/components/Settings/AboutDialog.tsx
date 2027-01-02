@@ -23,10 +23,16 @@ export function AboutDialog({ isOpen, onClose }: Props) {
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
   const startDownload = useUpdateStore((s) => s.startDownload);
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
+  const openNotesModal = useUpdateStore((s) => s.openNotesModal);
 
   const handleCheck = useCallback(() => {
     void checkForUpdates({ silent: false });
   }, [checkForUpdates]);
+
+  const handleOpenNotes = useCallback(() => {
+    onClose();
+    openNotesModal();
+  }, [onClose, openNotesModal]);
 
   const primaryBtnClass =
     'w-full py-2 rounded-[var(--radius-control)] text-xs font-medium transition-colors bg-[var(--accent)] hover:bg-[var(--accent-hover)]';
@@ -66,25 +72,53 @@ export function AboutDialog({ isOpen, onClose }: Props) {
         );
       case 'available':
         return (
-          <button
-            type="button"
-            onClick={() => void startDownload()}
-            className={`${primaryBtnClass} inline-flex items-center justify-center gap-2`}
-            style={baseStyle}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            {t('about.download')} (v{latestVersion})
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => void startDownload()}
+              className={`${primaryBtnClass} inline-flex items-center justify-center gap-2`}
+              style={baseStyle}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              {t('about.download')} (v{latestVersion})
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenNotes}
+              className="w-full py-1.5 rounded-[var(--radius-control)] text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+              style={{
+                background: 'var(--bg-base)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {t('toast.updateDetails')}
+            </button>
+          </div>
         );
       case 'downloading':
         return (
           <div className="space-y-2">
-            <div className="flex items-center text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              <span className="flex-1">{t('about.downloading', { percent: progress })}</span>
+            <div className="flex items-center justify-between gap-2 text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              <span className="flex-1 truncate">{t('about.downloading', { percent: progress })}</span>
+              {latestVersion && (
+                <button
+                  type="button"
+                  onClick={handleOpenNotes}
+                  className="shrink-0 rounded-[var(--radius-micro)] px-2 py-0.5 text-[11px] font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{
+                    background: 'var(--bg-base)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {t('toast.updateDetails')}
+                </button>
+              )}
             </div>
             <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-base)' }}>
               <div
@@ -103,6 +137,20 @@ export function AboutDialog({ isOpen, onClose }: Props) {
             <button type="button" onClick={() => void installAndRestart()} className={primaryBtnClass} style={baseStyle}>
               {t('about.restartToUpdate')}
             </button>
+            {latestVersion && (
+              <button
+                type="button"
+                onClick={handleOpenNotes}
+                className="w-full py-1.5 rounded-[var(--radius-control)] text-xs font-medium border transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  background: 'var(--bg-base)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {t('toast.updateDetails')}
+              </button>
+            )}
           </div>
         );
       case 'error':

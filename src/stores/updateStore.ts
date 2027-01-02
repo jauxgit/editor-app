@@ -21,10 +21,18 @@ interface UpdateState {
   latestVersion: string
   progress: number
   assets: ReleaseAsset[]
+  releaseName: string
+  releaseNotes: string
+  publishedAt: string | null
+  releaseUrl: string
   filePath: string | null
   error: string | null
   /** When true, bottom-right update toast is visible */
   showPrompt: boolean
+  /** When true, the release notes modal is visible */
+  showNotesModal: boolean
+  /** Version whose release notes modal was dismissed in this session */
+  dismissedModalVersion: string | null
   /** Whether a download progress listener is already attached */
   _listening: boolean
 
@@ -32,6 +40,8 @@ interface UpdateState {
   startDownload: () => Promise<void>
   installAndRestart: () => Promise<void>
   dismissPrompt: () => void
+  openNotesModal: () => void
+  closeNotesModal: () => void
   reset: () => void
 }
 
@@ -66,9 +76,15 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   latestVersion: '',
   progress: 0,
   assets: [],
+  releaseName: '',
+  releaseNotes: '',
+  publishedAt: null,
+  releaseUrl: '',
   filePath: null,
   error: null,
   showPrompt: false,
+  showNotesModal: false,
+  dismissedModalVersion: null,
   _listening: false,
 
   checkForUpdates: async (opts = {}) => {
@@ -85,19 +101,31 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
     try {
       const release = await fetchLatestRelease()
+      const releaseMeta = {
+        releaseName: release.releaseName,
+        releaseNotes: release.releaseNotes,
+        publishedAt: release.publishedAt,
+        releaseUrl: release.releaseUrl,
+      }
       if (release.hasUpdate) {
+        const dismissed = get().dismissedModalVersion === release.version
+        const autoShowModal = !dismissed || !silent
         set({
           status: 'available',
           latestVersion: release.version,
           assets: release.assets,
-          // Auto-check always prompts; manual check also shows via About UI
-          showPrompt: true,
+          ...releaseMeta,
+          // 首次发现新版本自动弹出更新详情；静默复查已关闭的版本则回到右下角提示
+          showNotesModal: autoShowModal,
+          showPrompt: !autoShowModal,
         })
       } else {
         set({
           status: 'latest',
           latestVersion: release.version || APP_VERSION,
           assets: release.assets,
+          ...releaseMeta,
+          showNotesModal: false,
           showPrompt: false,
         })
       }
@@ -114,13 +142,23 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   startDownload: async () => {
     const api = window.electronAPI
     if (!api?.startDownload) {
-      set({ status: 'error', error: 'no_electron_api', showPrompt: true })
+      set({
+        status: 'error',
+        error: 'no_electron_api',
+        showPrompt: true,
+        showNotesModal: false,
+      })
       return
     }
 
     const asset = pickInstallerAsset(get().assets, api.platform)
     if (!asset) {
-      set({ status: 'error', error: 'no_matching_asset', showPrompt: true })
+      set({
+        status: 'error',
+        error: 'no_matching_asset',
+        showPrompt: true,
+        showNotesModal: false,
+      })
       return
     }
 
@@ -131,6 +169,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       filePath: null,
       error: null,
       showPrompt: true,
+      showNotesModal: false,
     })
 
     try {
@@ -197,6 +236,35 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
   dismissPrompt: () => set({ showPrompt: false }),
 
+  openNotesModal: () => {
+    const { status, latestVersion } = get()
+    if (!latestVersion) return
+    if (
+      status !== 'available' &&
+      status !== 'downloading' &&
+      status !== 'ready' &&
+      status !== 'error'
+    ) {
+      return
+    }
+    // 保持 showPrompt 状态不变，避免打断正在展示的下载进度
+    set({ showNotesModal: true })
+  },
+
+  closeNotesModal: () => {
+    const { status, latestVersion } = get()
+    set({
+      showNotesModal: false,
+      dismissedModalVersion: latestVersion || null,
+      ...(status === 'available' ||
+      status === 'downloading' ||
+      status === 'ready' ||
+      status === 'error'
+        ? { showPrompt: true }
+        : {}),
+    })
+  },
+
   reset: () => {
     progressUnsubscribe?.()
     progressUnsubscribe = null
@@ -205,9 +273,15 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       latestVersion: '',
       progress: 0,
       assets: [],
+      releaseName: '',
+      releaseNotes: '',
+      publishedAt: null,
+      releaseUrl: '',
       filePath: null,
       error: null,
       showPrompt: false,
+      showNotesModal: false,
+      dismissedModalVersion: null,
       _listening: false,
     })
   },
