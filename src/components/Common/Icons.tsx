@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useId, type CSSProperties, type ReactNode } from 'react';
 
 const CODE_EXT_RE =
   /\.(ts|tsx|js|jsx|py|rs|go|java|cs|c|cpp|h|hpp|css|scss|json|yaml|yml|toml|xml|sql|rb|php|sh)$/i;
@@ -41,20 +41,45 @@ export function Svg({
   );
 }
 
-/** 极简品牌标：圆角素页 + 强调色折角书签 */
-export const BrandMarkIcon = ({ size = 18 }: { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path
-      d="M5.5 4.5A2.5 2.5 0 0 1 8 2h6.5L19.5 7v12.5A2.5 2.5 0 0 1 17 22H8a2.5 2.5 0 0 1-2.5-2.5v-15Z"
-      fill="var(--bg-elevated)"
-      stroke="var(--border-strong)"
-      strokeWidth="1.4"
-    />
-    <path d="M14.5 2 19.5 7h-3.5a1.5 1.5 0 0 1-1.5-1.5V2Z" fill="var(--accent)" />
-    <line x1="9" y1="12" x2="15.5" y2="12" stroke="var(--text-secondary)" strokeWidth="1.4" strokeLinecap="round" />
-    <line x1="9" y1="15.5" x2="13.5" y2="15.5" stroke="var(--text-dim)" strokeWidth="1.4" strokeLinecap="round" />
-  </svg>
-);
+/** 折墨 M 品牌标：曜石超椭圆 × 折纸白 M × 主题强调色光标立柱 */
+export const BrandMarkIcon = ({ size = 18 }: { size?: number }) => {
+  const uid = useId().replace(/:/g, '');
+  const bgId = `bm-bg-${uid}`;
+  const rimId = `bm-rim-${uid}`;
+  const foldId = `bm-fold-${uid}`;
+  return (
+    <svg width={size} height={size} viewBox="0 0 1024 1024" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={bgId} x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#222733" />
+          <stop offset="55%" stopColor="#141821" />
+          <stop offset="100%" stopColor="#0D1016" />
+        </linearGradient>
+        <linearGradient id={rimId} x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.22" />
+          <stop offset="35%" stopColor="#FFFFFF" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#000000" stopOpacity="0.35" />
+        </linearGradient>
+        <linearGradient id={foldId} x1="480" y1="610" x2="710" y2="290" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#AEBCD0" />
+          <stop offset="50%" stopColor="#D7E0EE" />
+          <stop offset="100%" stopColor="#F8FAFC" />
+        </linearGradient>
+      </defs>
+      <rect x="64" y="64" width="896" height="896" rx="204" fill={`url(#${bgId})`} />
+      <rect x="70" y="70" width="884" height="884" rx="198" stroke={`url(#${rimId})`} strokeWidth="12" />
+      <path
+        d="M512 630C498 630 486 623 478 611L454 574L634 290C643 276 658 268 674 268H724C748 268 768 288 768 312V412C768 432 752 448 732 448H700C680 448 664 432 664 412V410L546 611C538 623 526 630 512 630Z"
+        fill={`url(#${foldId})`}
+      />
+      <path
+        d="M256 724V312C256 288 276 268 300 268H350C366 268 381 276 390 290L554 548L522 598C512 613 490 613 480 598L360 416V724C360 742 346 756 328 756H288C270 756 256 742 256 724Z"
+        fill="#FFFFFF"
+      />
+      <rect x="664" y="484" width="104" height="272" rx="34" fill="var(--accent)" />
+    </svg>
+  );
+};
 
 export const CloseIcon = ({ size = 10, strokeWidth = 1.4 }: { size?: number; strokeWidth?: number }) => (
   <Svg size={size} viewBox="0 0 10 10" strokeWidth={strokeWidth}>
