@@ -11,6 +11,9 @@ import {
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+// 模块级模态打开栈：仅栈顶实例响应全局 Escape 与 Tab 焦点陷阱，避免叠加弹窗冲突
+const openModalStack: symbol[] = [];
+
 function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
   if (!container) return [];
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
@@ -57,6 +60,7 @@ export function Modal({
 }: ModalProps) {
   const [rendered, setRendered] = useState(isOpen);
   const [visible, setVisible] = useState(false);
+  const [modalId] = useState(() => Symbol('modal'));
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -68,6 +72,16 @@ export function Modal({
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  // 维护模态栈：仅当前打开（isOpen）的实例压栈，关闭或卸载时移除
+  useEffect(() => {
+    if (!isOpen) return;
+    openModalStack.push(modalId);
+    return () => {
+      const index = openModalStack.lastIndexOf(modalId);
+      if (index !== -1) openModalStack.splice(index, 1);
+    };
+  }, [isOpen, modalId]);
 
   // 进退场动画：关闭时延后 200ms 卸载 DOM，快速重开自动取消旧定时器
   useEffect(() => {
@@ -99,6 +113,7 @@ export function Modal({
     });
 
     const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== modalId) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onCloseRef.current();
@@ -134,7 +149,7 @@ export function Modal({
         requestAnimationFrame(() => prev.focus());
       }
     };
-  }, [isOpen, initialFocusRef]);
+  }, [isOpen, initialFocusRef, modalId]);
 
   if (!rendered) return null;
 
