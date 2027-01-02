@@ -11,6 +11,12 @@ export interface LazyLanguageLoader {
   load: () => Promise<LanguageSupport>;
 }
 
+/** 模式无关的插件快捷键（key 形如 Mod-b / Mod-Shift-- / Mod->） */
+export interface PluginKeybinding {
+  key: string;
+  run: () => boolean | void;
+}
+
 export interface MarkEditPlugin {
   id: string;
   name: string;
@@ -45,18 +51,22 @@ export interface MarkEditPlugin {
 
   /** 编辑区右键菜单项 */
   contextMenuItems?: ContextMenuItem[];
+
+  /** 双模式通用快捷键（WYSIWYG 与源码模式均生效） */
+  keybindings?: PluginKeybinding[];
 }
 
 /** 右键菜单项定义 */
 export interface ContextMenuItem {
   id: string;
-  label: string;
+  /** 分隔线项可省略 label */
+  label?: string;
   /** 菜单分隔线 */
   divider?: boolean;
   /** 快捷键提示文本 */
   shortcut?: string;
   /** 点击执行 */
-  action: () => void;
+  action?: () => void;
 }
 
 export class PluginRegistry {
@@ -335,6 +345,16 @@ export class PluginRegistry {
     return result;
   }
 
+  /** 收集所有激活插件的双模式快捷键 */
+  getKeybindings(): PluginKeybinding[] {
+    const result: PluginKeybinding[] = [];
+    for (const id of this.activeIds) {
+      const p = this.plugins.get(id);
+      if (p?.keybindings) result.push(...p.keybindings);
+    }
+    return result;
+  }
+
   /** 收集所有激活插件的 rehype 插件 */
   getRehypePlugins(): [Plugin, unknown?][] {
     const result: [Plugin, unknown?][] = [];
@@ -454,6 +474,132 @@ export class PluginRegistry {
 }
 
 export const pluginRegistry = new PluginRegistry();
+
+const SHIFTED_SYMBOLS = new Set([
+  '~', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+',
+  '{', '}', '|', ':', '"', '<', '>', '?',
+]);
+
+const CODE_BY_KEY: Record<string, string> = {
+  '-': 'Minus',
+  '=': 'Equal',
+  '`': 'Backquote',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '\\': 'Backslash',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  ',': 'Comma',
+  '.': 'Period',
+  '/': 'Slash',
+  '>': 'Period',
+};
+
+interface ParsedKeybinding {
+  mod: boolean;
+  ctrl: boolean;
+  meta: boolean;
+  shift: boolean;
+  alt: boolean;
+  key: string;
+}
+
+function parseKeybinding(bindingKey: string): ParsedKeybinding {
+  const parts = bindingKey.split('-');
+  const parsed: ParsedKeybinding = {
+    mod: false,
+    ctrl: false,
+    meta: false,
+    shift: false,
+    alt: false,
+    key: '',
+  };
+  let index = 0;
+  while (index < parts.length - 1) {
+    const token = parts[index].toLowerCase();
+    if (token === 'mod') parsed.mod = true;
+    else if (token === 'ctrl' || token === 'control') parsed.ctrl = true;
+    else if (token === 'cmd' || token === 'meta') parsed.meta = true;
+    else if (token === 'shift') parsed.shift = true;
+    else if (token === 'alt' || token === 'option') parsed.alt = true;
+    else break;
+    index++;
+  }
+  // 剩余部分整体作为按键：支持 Mod-Shift--（key 为 -）与 Mod->（key 为 >）
+  parsed.key = parts.slice(index).join('-');
+  return parsed;
+}
+
+function matchesEventKey(
+  event: Pick<KeyboardEvent, 'key' | 'code'>,
+  key: string,
+  explicitShift: boolean,
+): boolean {
+  if (!key) return false;
+  const lowerKey = key.toLowerCase();
+  const eventKey = (event.key || '').toLowerCase();
+  const isSingle = key.length === 1;
+
+  if (isSingle && /[a-z0-9]/.test(lowerKey)) {
+    if (eventKey === lowerKey) return true;
+    const code = /[a-z]/.test(lowerKey)
+      ? `Key${lowerKey.toUpperCase()}`
+      : `Digit${lowerKey}`;
+    return event.code === code;
+  }
+
+  if (eventKey === lowerKey) return true;
+
+  // 显式 Shift + 基础键：如 Shift+Minus 的 event.key 为 '_'，需按物理键回退匹配
+  if (explicitShift && CODE_BY_KEY[key] && event.code === CODE_BY_KEY[key]) return true;
+  return false;
+}
+
+/** 判断键盘事件是否匹配插件的平台无关快捷键描述 */
+export function matchPluginKeybinding(
+  event: KeyboardEvent,
+  bindingKey: string,
+  isMac: boolean,
+): boolean {
+  const parsed = parseKeybinding(bindingKey);
+  if (!parsed.key) return false;
+
+  let wantCtrl = parsed.ctrl;
+  let wantMeta = parsed.meta;
+  if (parsed.mod) {
+    if (isMac) wantMeta = true;
+    else wantCtrl = true;
+  }
+
+  if (event.ctrlKey !== wantCtrl) return false;
+  if (event.metaKey !== wantMeta) return false;
+  if (event.altKey !== parsed.alt) return false;
+
+  const isShiftedSymbol = parsed.key.length === 1 && SHIFTED_SYMBOLS.has(parsed.key);
+  const shiftExpected = parsed.shift || isShiftedSymbol;
+  if (!(isShiftedSymbol && !parsed.shift)) {
+    if (event.shiftKey !== shiftExpected) return false;
+  }
+
+  return matchesEventKey(event, parsed.key, parsed.shift);
+}
+
+/**
+ * 在插件绑定列表中按顺序消费快捷键：
+ * 组合态直接忽略；绑定返回 false 时继续尝试后续同键绑定；返回 void/true 视为已消费。
+ */
+export function runPluginKeybindings(
+  event: KeyboardEvent,
+  bindings: PluginKeybinding[],
+  isMac: boolean,
+): boolean {
+  if (event.isComposing || event.keyCode === 229) return false;
+  for (const binding of bindings) {
+    if (!matchPluginKeybinding(event, binding.key, isMac)) continue;
+    if (binding.run() !== false) return true;
+  }
+  return false;
+}
 
 function fileExtensionOf(path: string): string | null {
   const dot = path.lastIndexOf('.');

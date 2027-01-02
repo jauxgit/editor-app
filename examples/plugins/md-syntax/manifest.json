@@ -1,7 +1,7 @@
 {
   "id": "md-syntax",
   "name": "Markdown Syntax",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entry": "index.js",
-  "description": "编辑区右键菜单：插入 Heading、Bold、Code Block 等基础 MD 语法"
+  "description": "所见即所得与源码双模式：右键菜单与快捷键插入 Heading、Bold、Code Block 等基础 Markdown 语法"
 }

@@ -104,6 +104,12 @@ const messages: Record<Lang, Record<string, string>> = {
     'format.linkAriaLabel': 'Link URL',
     'format.confirmLink': 'Confirm',
     'format.cancelLink': 'Cancel',
+    'insert.linkPlaceholder': 'https://',
+    'insert.linkAriaLabel': 'Insert link URL',
+    'insert.imagePlaceholder': 'https:// or images/pic.png',
+    'insert.imageAriaLabel': 'Insert image URL',
+    'insert.confirm': 'Insert',
+    'insert.cancel': 'Cancel',
 
     // Rich Editor & Table
     'editor.placeholder': 'Start writing...',
@@ -217,7 +223,7 @@ const messages: Record<Lang, Record<string, string>> = {
     'plugin.openDir': 'Open Plugin Directory',
     'plugin.refresh': 'Refresh',
     'plugin.pluginsCount': '{n} plugins, {m} active',
-    'plugin.modeNotice': 'CM6 & external render plugins run in Source Mode ({shortcut}) and code files; Rich Text mode uses built-in GFM blocks and shortcuts.',
+    'plugin.modeNotice': 'Plugins can add context menus, shortcuts and editor commands in both Rich Text and Source modes. CM6 extensions and external render plugins still apply only to Source Mode ({shortcut}), code files and preview.',
 
     // Settings
     'settings.title': 'Settings',
@@ -352,6 +358,12 @@ const messages: Record<Lang, Record<string, string>> = {
     'format.linkAriaLabel': '链接地址',
     'format.confirmLink': '确定',
     'format.cancelLink': '取消',
+    'insert.linkPlaceholder': 'https://',
+    'insert.linkAriaLabel': '输入链接地址',
+    'insert.imagePlaceholder': 'https:// 或 images/pic.png',
+    'insert.imageAriaLabel': '输入图片地址',
+    'insert.confirm': '插入',
+    'insert.cancel': '取消',
 
     // Rich Editor & Table
     'editor.placeholder': '开始书写...',
@@ -459,7 +471,7 @@ const messages: Record<Lang, Record<string, string>> = {
     'plugin.openDir': '打开插件目录',
     'plugin.refresh': '重新扫描',
     'plugin.pluginsCount': '{n} 个插件，{m} 个已启用',
-    'plugin.modeNotice': 'CM6 与外置渲染插件作用于源码模式（{shortcut}）与代码文件；所见即所得模式内置完整 GFM 块编辑与快捷键。',
+    'plugin.modeNotice': '插件可在所见即所得与源码两种模式下提供右键菜单、快捷键与编辑命令；CM6 扩展与外置渲染插件仍仅作用于源码模式（{shortcut}）、代码文件与预览。',
 
     // Settings
     'settings.title': '设置',

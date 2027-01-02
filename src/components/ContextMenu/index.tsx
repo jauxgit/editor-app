@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { formatShortcut } from '../../lib/i18n'
 
 export interface ContextMenuItem {
   id: string
-  label: string
+  label?: string
   shortcut?: string
   divider?: boolean
-  action: () => void
+  action?: () => void
 }
 
 interface Props {
@@ -86,7 +87,8 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
         ) : (
           <button
             key={item.id}
-            onClick={() => { item.action(); onClose() }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => { item.action?.(); onClose() }}
             className="w-full flex items-center justify-between px-3 py-1.5 text-left text-xs transition-colors duration-75"
             style={{ color: 'var(--text-primary)' }}
             onMouseEnter={e => { e.currentTarget.style.background = 'var(--accent-muted)'; e.currentTarget.style.color = 'var(--accent)' }}
@@ -94,7 +96,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
           >
             <span>{item.label}</span>
             {item.shortcut && (
-              <span className="ml-4" style={{ color: 'var(--text-dim)' }}>{item.shortcut}</span>
+              <span className="ml-4" style={{ color: 'var(--text-dim)' }}>{formatShortcut(item.shortcut)}</span>
             )}
           </button>
         )

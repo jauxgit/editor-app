@@ -10,6 +10,9 @@ import remarkStringify from 'remark-stringify'
 import type { JSONContent } from '@tiptap/core'
 import { resolveLocalImagePath } from './markdownEngine'
 import type { TocItem } from './editorAdapter'
+import { isSafeImageSrc, isSafeLinkHref } from './urlSafety'
+
+export { isSafeImageSrc, isSafeLinkHref }
 
 export interface MarkdownConvertContext {
   docPath?: string | null
@@ -65,49 +68,13 @@ function stringifyMarkdown(tree: MdNode): string {
   return mdastStringifier.stringify(tree)
 }
 
-const LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
-const IMAGE_PROTOCOLS = new Set(['http:', 'https:', 'data:', 'blob:', 'file:', 'markedit:'])
 const MARKEDIT_LOCAL_PREFIX = 'markedit://local-asset/'
-
-function compactUrl(raw: string): string {
-  let compact = ''
-  for (const ch of raw.trim()) {
-    const code = ch.codePointAt(0) ?? 0
-    if (code > 0x20 && code !== 0x7f) compact += ch
-  }
-  return compact
-}
-
-function urlScheme(raw: string): string | null {
-  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compactUrl(raw))
-  return match ? `${match[1].toLowerCase()}:` : null
-}
-
-/** 链接协议白名单：允许 http/https/mailto/tel 及相对路径/锚点，拦截 javascript: 等危险协议 */
-export function isSafeLinkHref(rawHref: string): boolean {
-  if (typeof rawHref !== 'string') return false
-  if (!compactUrl(rawHref)) return false
-  const scheme = urlScheme(rawHref)
-  return scheme === null || LINK_PROTOCOLS.has(scheme)
-}
-
-function isSafeImageSrc(rawSrc: string): boolean {
-  if (typeof rawSrc !== 'string') return false
-  const trimmed = rawSrc.trim()
-  if (!trimmed || trimmed.startsWith('#')) return false
-  const scheme = urlScheme(trimmed)
-  if (scheme) return IMAGE_PROTOCOLS.has(scheme)
-  return !trimmed.startsWith('//')
-}
 
 /** 图片显示地址：受控相对路径改写为 markedit://local-asset/，危险协议返回空串 */
 export function toDisplayImageSrc(rawSrc: string, ctx?: MarkdownConvertContext): string {
   if (typeof rawSrc !== 'string') return ''
   const trimmed = rawSrc.trim()
-  if (!trimmed || trimmed.startsWith('#')) return ''
-  const scheme = urlScheme(trimmed)
-  if (scheme) return IMAGE_PROTOCOLS.has(scheme) ? trimmed : ''
-  if (trimmed.startsWith('//')) return ''
+  if (!isSafeImageSrc(trimmed)) return ''
   if (ctx?.resolveLocalImages) {
     const absPath = resolveLocalImagePath(trimmed, ctx.docPath, ctx.workspaceRoot)
     if (absPath) return `${MARKEDIT_LOCAL_PREFIX}?path=${encodeURIComponent(absPath)}`
