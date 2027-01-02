@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { commands } from '../../lib/commands';
 import { getActiveEditorAdapter, isMarkdownFile, type TocItem } from '../../lib/editorAdapter';
+import type { ExportFormat, PdfExportPreferences } from '../../lib/export/types';
 import { editorFonts } from '../../lib/editorFonts';
 import { editorThemes } from '../../lib/editorThemes';
 import { highlightThemes } from '../../lib/highlightThemes';
@@ -33,6 +34,7 @@ const CommandPalette = lazy(() => import('./CommandPalette'));
 const PluginManager = lazy(() => import('../Settings/PluginManager'));
 const SettingsDialog = lazy(() => import('../Settings/SettingsDialog'));
 const AboutDialog = lazy(() => import('../Settings/AboutDialog'));
+const ExportPdfDialog = lazy(() => import('../Settings/ExportPdfDialog'));
 const SearchPanel = lazy(() =>
   import('../Search/SearchPanel').then((m) => ({ default: m.SearchPanel })),
 );
@@ -70,6 +72,12 @@ function syncActiveAdapterToStore() {
   }
 }
 
+function runLazyExport(format: ExportFormat, options?: { pdf?: PdfExportPreferences }) {
+  void import('../../lib/export/exportService').then(({ exportActiveDocument }) =>
+    exportActiveDocument(format, options),
+  );
+}
+
 /** 注册所有命令面板命令（保留在轻量 AppLayout 侧，确保 CommandPalette 懒加载前快捷键与命令可用） */
 function useRegisterCommands() {
   const setViewMode = useEditorStore((s) => s.setViewMode);
@@ -91,7 +99,14 @@ function useRegisterCommands() {
   const registryVersion = registry.version;
 
   useEffect(() => {
-    const hasActiveTab = Boolean(activeTabPath);
+    const activeTab = tabs.find((tab) => tab.path === activeTabPath);
+    const hasActiveTab = Boolean(activeTab);
+    const isActiveMarkdown = hasActiveTab && isMarkdownFile(activeTab?.path, activeTab?.isUntitled);
+    const exportDisabledReason = !hasActiveTab
+      ? t('cmd.disabled.noActiveFile')
+      : !isActiveMarkdown
+        ? t('cmd.disabled.markdownOnly')
+        : null;
     const multipleTabs = tabs.length > 1;
     const catFile = t('cmd.category.file');
     const catTabs = t('cmd.category.tabs');
@@ -117,6 +132,11 @@ function useRegisterCommands() {
       cmd('file.open', t('cmd.file.open'), catFile, ['load', 'recent'], () => openFileFromDialog(), { shortcut: 'Ctrl+O' }),
       cmd('file.open-folder', t('cmd.file.openFolder'), catFile, ['workspace', 'directory'], () => openFolderFromDialog(), { shortcut: 'Ctrl+Shift+O' }),
       cmd('file.save', t('cmd.file.save'), catFile, ['write'], () => saveActiveTab(), { shortcut: 'Ctrl+S', disabledReason: hasActiveTab ? null : t('cmd.disabled.noActiveFile') }),
+      cmd('file.export-pdf', t('cmd.file.exportPdf'), catFile, ['export', 'pdf', 'print', '导出'], () => window.dispatchEvent(new CustomEvent('open-export-pdf')), { disabledReason: exportDisabledReason }),
+      cmd('file.export-html', t('cmd.file.exportHtml'), catFile, ['export', 'html', 'web', '导出'], () => runLazyExport('html'), { disabledReason: exportDisabledReason }),
+      cmd('file.export-docx', t('cmd.file.exportDocx'), catFile, ['export', 'word', 'docx', '导出'], () => runLazyExport('docx'), { disabledReason: exportDisabledReason }),
+      cmd('file.export-png', t('cmd.file.exportPng'), catFile, ['export', 'image', 'png', 'screenshot', '长图', '导出'], () => runLazyExport('png'), { disabledReason: exportDisabledReason }),
+      cmd('file.export-txt', t('cmd.file.exportTxt'), catFile, ['export', 'text', 'txt', 'plain', '纯文本', '导出'], () => runLazyExport('txt'), { disabledReason: exportDisabledReason }),
       cmd('file.close-tab', t('cmd.file.closeTab'), catFile, ['tab'], () => closeActiveTab(), { shortcut: 'Ctrl+W', disabledReason: hasActiveTab ? null : t('cmd.disabled.noActiveFile') }),
       cmd('tabs.next', t('cmd.tabs.next'), catTabs, ['switch'], () => { activateNextTab(1); }, { shortcut: 'Ctrl+Tab', disabledReason: multipleTabs ? null : t('cmd.disabled.needMultipleTabs') }),
       cmd('tabs.previous', t('cmd.tabs.previous'), catTabs, ['switch'], () => { activateNextTab(-1); }, { shortcut: 'Ctrl+Shift+Tab', disabledReason: multipleTabs ? null : t('cmd.disabled.needMultipleTabs') }),
@@ -136,7 +156,7 @@ function useRegisterCommands() {
       cmd('language.zh', `${catLang}: ${t('language.zh')}`, catLang, ['chinese', 'locale'], () => setLanguage('zh')),
       ...registry.getAllCommands(),
     ]);
-  }, [activeTabPath, autoSave, fontSize, language, registry, registryVersion, setAutoSave, setFont, setFontSize, setHighlightTheme, setLanguage, setTheme, setViewMode, t, tabs.length, toggleFileTree, toggleViewMode]);
+  }, [activeTabPath, autoSave, fontSize, language, registry, registryVersion, setAutoSave, setFont, setFontSize, setHighlightTheme, setLanguage, setTheme, setViewMode, t, tabs, toggleFileTree, toggleViewMode]);
 }
 
 function resolveDroppedPath(file: File | null | undefined): string {
@@ -164,6 +184,7 @@ export function AppLayout() {
   const pluginManager = useLazyModal();
   const settings = useLazyModal();
   const about = useLazyModal();
+  const exportPdf = useLazyModal();
   const search = useLazyModal();
   const [windowWidth, setWindowWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
   const [sidebarTab, setSidebarTab] = useState<'files' | 'outline'>('files');
@@ -436,6 +457,7 @@ export function AppLayout() {
       ['open-plugin-manager', pluginManager.open],
       ['open-about', about.open],
       ['open-settings', settings.open],
+      ['open-export-pdf', exportPdf.open],
       ['toggle-search-panel', handleToggleSearchPanel],
       ['sidebar:show-files', () => setSidebarTab('files')],
     ];
@@ -443,7 +465,7 @@ export function AppLayout() {
     return () => {
       for (const [ev, handler] of listeners) window.removeEventListener(ev, handler);
     };
-  }, [about.open, handleToggleSearchPanel, pluginManager.open, settings.open]);
+  }, [about.open, exportPdf.open, handleToggleSearchPanel, pluginManager.open, settings.open]);
 
   // 搜索跳转：若懒加载编辑器尚未挂载完成，短重试直到适配器就绪
   useEffect(() => {
@@ -687,6 +709,13 @@ export function AppLayout() {
         {pluginManager.everOpened && <PluginManager isOpen={pluginManager.isOpen} onClose={pluginManager.close} />}
         {settings.everOpened && <SettingsDialog isOpen={settings.isOpen} onClose={settings.close} />}
         {about.everOpened && <AboutDialog isOpen={about.isOpen} onClose={about.close} />}
+        {exportPdf.everOpened && (
+          <ExportPdfDialog
+            isOpen={exportPdf.isOpen}
+            onClose={exportPdf.close}
+            onConfirm={(prefs) => runLazyExport('pdf', { pdf: prefs })}
+          />
+        )}
       </Suspense>
 
       {isDragOver && (
@@ -722,6 +751,10 @@ export function AppLayout() {
           onSwitchViewMode={handleSwitchViewMode}
           searchOpen={search.isOpen}
           onToggleSearchPanel={handleToggleSearchPanel}
+          onExport={(format) => {
+            if (format === 'pdf') exportPdf.open();
+            else runLazyExport(format);
+          }}
         />
 
         {/* ===== Main content area ===== */}

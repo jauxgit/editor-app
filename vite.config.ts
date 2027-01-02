@@ -78,6 +78,12 @@ export default defineConfig({
               test: /node_modules[\\/](remark-stringify[\\/]|mdast-util-to-markdown[\\/]|mdast-util-to-string[\\/]|mdast-util-phrasing[\\/]|longest-streak[\\/]|zwitch[\\/]|decode-named-character-reference[\\/]|micromark-util-(?:character|classify-character|decode-string|decode-numeric-character-reference)[\\/]|character-entities[^\\/]*[\\/])/,
             },
             {
+              name: 'export-docx',
+              priority: 15,
+              // Word (.docx) 导出引擎仅在用户点击「导出 Word」时动态加载，不进入首屏包
+              test: /node_modules[\\/]docx[\\/]/,
+            },
+            {
               name: 'markdown-engine',
               priority: 10,
               test: /src[\\/]lib[\\/]markdownEngine\.ts$/,

@@ -134,6 +134,7 @@ export const Menu = m.Menu;
 export const nativeImage = m.nativeImage;
 export const net = m.net;
 export const protocol = m.protocol;
+export const session = m.session;
 export const shell = m.shell;
 export const webUtils = m.webUtils;`,
       };
